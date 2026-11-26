@@ -134,6 +134,7 @@ export async function extractDominantColor(imageUrl: string): Promise<ColorPalet
       resolve(DEFAULT_PALETTE);
     };
 
-    img.src = imageUrl;
+    const separator = imageUrl.includes('?') ? '&' : '?';
+    img.src = imageUrl.startsWith('http') ? `${imageUrl}${separator}_cors=1` : imageUrl;
   });
 }

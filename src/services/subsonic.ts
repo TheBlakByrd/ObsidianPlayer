@@ -84,7 +84,12 @@ function md5(string: string): string {
     return WordToHexValue;
   }
 
-  const x = convertToWordArray(string);
+  function utf8Encode(str: string): string {
+    return unescape(encodeURIComponent(str));
+  }
+
+  const encoded = utf8Encode(string);
+  const x = convertToWordArray(encoded);
   let a = 0x67452301, b = 0xefcdab89, c = 0x98badcfe, d = 0x10325476;
   const S11 = 7, S12 = 12, S13 = 17, S14 = 22;
   const S21 = 5, S22 = 9, S23 = 14, S24 = 20;
@@ -176,6 +181,7 @@ class SubsonicService {
   private artistAlbumCoverCache = new Map<string, string>();
   private artistCoverFallbackCache = new Map<string, string | null>();
   private artistCoverInflight = new Map<string, Promise<string | null>>();
+  private coverUrlCache = new Map<string, string>();
 
   constructor() {
     this.config = this.loadConfig();
@@ -186,6 +192,30 @@ class SubsonicService {
     this.artistAlbumCoverCache.clear();
     this.artistCoverFallbackCache.clear();
     this.artistCoverInflight.clear();
+    this.coverUrlCache.clear();
+  }
+
+  public buildCoverArtUrl(coverId?: string, size = 500): string {
+    if (!coverId || !this.isConnectedToServer()) return '';
+    const key = `${coverId}:${size}`;
+    const cached = this.coverUrlCache.get(key);
+    if (cached) return cached;
+    const url = this.buildUrl('getCoverArt', { id: coverId, size }, false);
+    this.coverUrlCache.set(key, url);
+    return url;
+  }
+
+  public getStreamUrl(trackId?: string, forceTranscodeMp3 = false): string {
+    if (!trackId || !this.isConnectedToServer()) return '';
+    const useMp3 = forceTranscodeMp3 || this.config.streamFormat === 'mp3';
+    if (useMp3) {
+      return this.buildUrl('stream', { id: trackId, format: 'mp3', maxBitRate: 320 }, false);
+    }
+    return this.buildUrl('stream', { id: trackId }, false);
+  }
+
+  public getTranscodedStreamUrl(trackId?: string): string {
+    return this.getStreamUrl(trackId, true);
   }
 
   public getCoverArtForAlbum(albumId?: string, albumName?: string): string {
@@ -196,7 +226,11 @@ class SubsonicService {
       return this.albumCoverCache.get(albumName.toLowerCase())!;
     }
     if (albumId && this.isConnectedToServer()) {
-      return this.buildUrl('getCoverArt', { id: albumId, size: 600 });
+      const url = this.buildCoverArtUrl(albumId, 600);
+      if (url) {
+        this.albumCoverCache.set(albumId, url);
+      }
+      return url;
     }
     return '';
   }
@@ -255,7 +289,14 @@ class SubsonicService {
   }
 
   public saveConfig(newConfig: Partial<SubsonicServerConfig>) {
-    this.config = { ...this.config, ...newConfig };
+    const cleaned: Partial<SubsonicServerConfig> = { ...newConfig };
+    if (typeof cleaned.url === 'string') {
+      cleaned.url = cleaned.url.trim();
+    }
+    if (typeof cleaned.username === 'string') {
+      cleaned.username = cleaned.username.trim();
+    }
+    this.config = { ...this.config, ...cleaned };
     this.clearCaches();
     if (typeof window !== 'undefined') {
       localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.config));
@@ -267,7 +308,7 @@ class SubsonicService {
   }
 
   public isConnectedToServer(): boolean {
-    return !!this.config.isConnected && !!this.config.url && !!this.config.username;
+    return !!this.config.isConnected && !!this.config.url?.trim() && !!this.config.username?.trim();
   }
 
   public isScrobbleEnabled(): boolean {
@@ -278,13 +319,16 @@ class SubsonicService {
     this.saveConfig({ isConnected: false });
   }
 
-  private generateAuthParams(): Record<string, string> {
+  private generateAuthParams(includeFormat = true): Record<string, string> {
     const params: Record<string, string> = {
-      u: this.config.username,
+      u: (this.config.username || '').trim(),
       v: '1.16.1',
       c: this.config.clientName || 'ObsidianSubsonic',
-      f: 'json',
     };
+
+    if (includeFormat) {
+      params.f = 'json';
+    }
 
     if (this.config.useTokenAuth && this.config.password) {
       const salt = Math.random().toString(36).substring(2, 10);
@@ -298,9 +342,13 @@ class SubsonicService {
     return params;
   }
 
-  private buildUrl(endpoint: string, extraParams: Record<string, string | number> = {}): string {
+  private buildUrl(
+    endpoint: string,
+    extraParams: Record<string, string | number> = {},
+    includeFormat = true
+  ): string {
     const baseUrl = this.getNormalizedServerUrl();
-    const authParams = this.generateAuthParams();
+    const authParams = this.generateAuthParams(includeFormat);
     const allParams = { ...authParams, ...extraParams };
     const query = Object.entries(allParams)
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
@@ -309,13 +357,23 @@ class SubsonicService {
     return `${baseUrl}/rest/${endpoint}.view?${query}`;
   }
 
-  public getNormalizedServerUrl(): string {
-    if (!this.config.url) return '';
-    let baseUrl = this.config.url.trim().replace(/\/+$/, '');
+  private normalizeServerString(rawUrl: string): string {
+    let baseUrl = rawUrl.trim().split('#')[0].replace(/\/+$/, '');
+    if (baseUrl.endsWith('/app')) {
+      baseUrl = baseUrl.slice(0, -4);
+    } else if (baseUrl.endsWith('/rest')) {
+      baseUrl = baseUrl.slice(0, -5);
+    }
+    baseUrl = baseUrl.replace(/\/+$/, '');
     if (baseUrl && !baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
       baseUrl = 'http://' + baseUrl;
     }
     return baseUrl;
+  }
+
+  public getNormalizedServerUrl(): string {
+    if (!this.config.url) return '';
+    return this.normalizeServerString(this.config.url);
   }
 
   // Ping test
@@ -326,10 +384,7 @@ class SubsonicService {
     useTokenAuth = true
   ): Promise<{ success: boolean; version?: string; error?: string }> {
     try {
-      let baseUrl = serverUrl.trim().replace(/\/+$/, '');
-      if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-        baseUrl = 'http://' + baseUrl;
-      }
+      const baseUrl = this.normalizeServerString(serverUrl);
 
       const params: Record<string, string> = {
         u: username.trim(),
@@ -425,7 +480,7 @@ class SubsonicService {
 
           for (const a of groupArtists) {
             const subsonicCoverUrl = a.coverArt
-              ? this.buildUrl('getCoverArt', { id: a.coverArt, size: 500 })
+              ? this.buildCoverArtUrl(String(a.coverArt), 500)
               : '';
             const externalArtistImg = this.normalizeImageUrl(a.artistImageUrl);
             const albumFallback = this.getFallbackCoverForArtist(a.id, a.name);
@@ -502,7 +557,7 @@ class SubsonicService {
           for (const alb of rawAlbums) {
             const coverId = alb.coverArt || alb.id;
             if (coverId) {
-              const albUrl = this.buildUrl('getCoverArt', { id: coverId, size: 500 });
+              const albUrl = this.buildCoverArtUrl(String(coverId), 500);
               this.artistAlbumCoverCache.set(artistId, albUrl);
               if (artistName) {
                 this.artistAlbumCoverCache.set(artistName.toLowerCase(), albUrl);
@@ -553,7 +608,7 @@ class SubsonicService {
 
         const albums: Album[] = rawAlbums.map((alb: any) => {
           const coverId = alb.coverArt || alb.id;
-          const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
+          const coverUrl = coverId ? this.buildCoverArtUrl(String(coverId), 500) : '';
           if (coverUrl) {
             this.albumCoverCache.set(String(alb.id), coverUrl);
           }
@@ -579,7 +634,7 @@ class SubsonicService {
         }
 
         const subsonicArtistCover = rawArtist.coverArt
-          ? this.buildUrl('getCoverArt', { id: rawArtist.coverArt, size: 600 })
+          ? this.buildCoverArtUrl(String(rawArtist.coverArt), 600)
           : '';
         const infoCover = this.normalizeImageUrl(
           artistInfo2?.largeImageUrl || artistInfo2?.mediumImageUrl || rawArtist.artistImageUrl
@@ -632,7 +687,7 @@ class SubsonicService {
       if (subRes?.status === 'ok' && subRes.album) {
         const alb = subRes.album;
         const albumCoverId = alb.coverArt || alb.id;
-        const coverArtUrl = albumCoverId ? this.buildUrl('getCoverArt', { id: albumCoverId, size: 600 }) : '';
+        const coverArtUrl = albumCoverId ? this.buildCoverArtUrl(String(albumCoverId), 600) : '';
         if (coverArtUrl) {
           this.albumCoverCache.set(String(alb.id), coverArtUrl);
           if (alb.title || alb.name) {
@@ -648,7 +703,7 @@ class SubsonicService {
 
         const tracks: Track[] = rawSongs.map((s: any, idx: number) => {
           const trackCoverId = s.coverArt;
-          const trackCoverUrl = trackCoverId ? this.buildUrl('getCoverArt', { id: trackCoverId, size: 600 }) : '';
+          const trackCoverUrl = trackCoverId ? this.buildCoverArtUrl(String(trackCoverId), 600) : '';
           const finalCoverArt = coverArtUrl || trackCoverUrl;
 
           return {
@@ -661,7 +716,7 @@ class SubsonicService {
             duration: s.duration || 180,
             trackNumber: s.track || idx + 1,
             coverArt: finalCoverArt,
-            audioUrl: this.buildUrl('stream', { id: s.id }),
+            audioUrl: this.getStreamUrl(String(s.id)),
             bitRate: s.bitRate,
             format: s.suffix ? `${s.suffix.toUpperCase()} ${s.bitRate ? s.bitRate + 'kbps' : ''}` : 'Audio',
             year: s.year || alb.year,
@@ -750,7 +805,7 @@ class SubsonicService {
 
           for (const a of list) {
             const coverId = a.coverArt || a.id;
-            const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
+            const coverUrl = coverId ? this.buildCoverArtUrl(String(coverId), 500) : '';
             if (coverUrl) {
               this.albumCoverCache.set(String(a.id), coverUrl);
               if (a.title || a.name) {
@@ -811,7 +866,7 @@ class SubsonicService {
           ? subRes.randomSongs.song
           : [subRes.randomSongs.song];
         return list.map((s: any, idx: number) => {
-          const songCoverUrl = s.coverArt ? this.buildUrl('getCoverArt', { id: s.coverArt, size: 500 }) : '';
+          const songCoverUrl = s.coverArt ? this.buildCoverArtUrl(String(s.coverArt), 500) : '';
           const albumCoverUrl = this.getCoverArtForAlbum(s.albumId, s.album);
           const finalCover = songCoverUrl || albumCoverUrl;
 
@@ -829,7 +884,7 @@ class SubsonicService {
             duration: s.duration || 180,
             trackNumber: s.track || idx + 1,
             coverArt: finalCover,
-            audioUrl: this.buildUrl('stream', { id: s.id }),
+            audioUrl: this.getStreamUrl(String(s.id)),
             bitRate: s.bitRate,
             format: s.suffix ? `${s.suffix.toUpperCase()} ${s.bitRate ? s.bitRate + 'kbps' : ''}` : 'Audio',
             year: s.year,
@@ -971,7 +1026,7 @@ class SubsonicService {
       const artists: Artist[] = rawArtists.map((a: any) => ({
         id: String(a.id),
         name: a.name || 'Unknown Artist',
-        coverArt: a.coverArt ? this.buildUrl('getCoverArt', { id: a.coverArt, size: 500 }) : this.getFallbackCoverForArtist(String(a.id), a.name),
+        coverArt: a.coverArt ? this.buildCoverArtUrl(String(a.coverArt), 500) : this.getFallbackCoverForArtist(String(a.id), a.name),
         albumCount: a.albumCount || 0,
         trackCount: (a.albumCount || 0) * 8,
         genres: [],
@@ -982,7 +1037,7 @@ class SubsonicService {
         title: a.title || a.name,
         artistId: String(a.artistId || ''),
         artist: a.artist || 'Unknown Artist',
-        coverArt: (a.coverArt || a.id) ? this.buildUrl('getCoverArt', { id: a.coverArt || a.id, size: 500 }) : '',
+        coverArt: (a.coverArt || a.id) ? this.buildCoverArtUrl(String(a.coverArt || a.id), 500) : '',
         songCount: a.songCount || 0,
         duration: a.duration || 0,
         year: a.year || 2024,
@@ -998,8 +1053,8 @@ class SubsonicService {
         album: s.album || 'Unknown Album',
         duration: s.duration || 180,
         trackNumber: s.track || idx + 1,
-        coverArt: s.coverArt ? this.buildUrl('getCoverArt', { id: s.coverArt, size: 500 }) : this.getCoverArtForAlbum(s.albumId, s.album),
-        audioUrl: this.buildUrl('stream', { id: s.id }),
+        coverArt: s.coverArt ? this.buildCoverArtUrl(String(s.coverArt), 500) : this.getCoverArtForAlbum(s.albumId, s.album),
+        audioUrl: this.getStreamUrl(String(s.id)),
         bitRate: s.bitRate,
         format: s.suffix ? `${s.suffix.toUpperCase()} ${s.bitRate ? s.bitRate + 'kbps' : ''}` : 'Audio',
         year: s.year,

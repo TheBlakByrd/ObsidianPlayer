@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowLeft, Play, Shuffle } from 'lucide-react';
 import { Artist, Track } from '../types/music';
 import { ArtworkImage } from './ArtworkImage';
+import { subsonicService } from '../services/subsonic';
 
 interface ArtistProfileViewProps {
   artist: Artist;
@@ -22,8 +23,27 @@ export const ArtistProfileView: React.FC<ArtistProfileViewProps> = ({
   onPlayTrack,
   onPlayAll,
 }) => {
-  // Extract all tracks from artist's albums
+  const [isLoadingTracks, setIsLoadingTracks] = useState(false);
+
+  // Extract all tracks from artist's albums if already loaded
   const allTracks: Track[] = (artist.albums || []).flatMap((alb) => alb.tracks || []);
+
+  const handlePlayArtist = async (shuffle = false) => {
+    if (allTracks.length > 0) {
+      onPlayAll(allTracks, shuffle);
+      return;
+    }
+    if (isLoadingTracks) return;
+    setIsLoadingTracks(true);
+    try {
+      const fetched = await subsonicService.getArtistTracks(artist.id);
+      if (fetched.length > 0) {
+        onPlayAll(fetched, shuffle);
+      }
+    } finally {
+      setIsLoadingTracks(false);
+    }
+  };
 
   const formatTime = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -94,16 +114,18 @@ export const ArtistProfileView: React.FC<ArtistProfileViewProps> = ({
           <div className="flex items-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => onPlayAll(allTracks, false)}
-              className="px-5 py-2.5 rounded-lg bg-white text-black font-semibold text-xs flex items-center gap-2 hover:bg-neutral-200 transition-colors shadow-lg active:scale-95"
+              disabled={isLoadingTracks}
+              onClick={() => handlePlayArtist(false)}
+              className="px-5 py-2.5 rounded-lg bg-white text-black font-semibold text-xs flex items-center gap-2 hover:bg-neutral-200 disabled:opacity-60 transition-colors shadow-lg active:scale-95 cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current" />
-              <span>Play Artist</span>
+              <span>{isLoadingTracks ? 'Loading...' : 'Play Artist'}</span>
             </button>
             <button
               type="button"
-              onClick={() => onPlayAll(allTracks, true)}
-              className="px-4 py-2.5 rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-200 font-medium text-xs flex items-center gap-2 hover:bg-neutral-800 hover:text-white transition-colors active:scale-95"
+              disabled={isLoadingTracks}
+              onClick={() => handlePlayArtist(true)}
+              className="px-4 py-2.5 rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-200 font-medium text-xs flex items-center gap-2 hover:bg-neutral-800 hover:text-white disabled:opacity-60 transition-colors active:scale-95 cursor-pointer"
             >
               <Shuffle className="w-4 h-4" />
               <span>Shuffle</span>

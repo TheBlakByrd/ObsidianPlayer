@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Disc3, User } from 'lucide-react';
 
 interface ArtworkImageProps {
@@ -22,21 +22,28 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   const [triedAsync, setTriedAsync] = useState(false);
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
 
-  // Reset when primary props change
+  const resolveFallbackRef = useRef(resolveFallback);
+  resolveFallbackRef.current = resolveFallback;
+
+  // Reset only when the primary src prop changes
   useEffect(() => {
     setAsyncFallback(null);
     setTriedAsync(false);
     setFailedUrls({});
-  }, [src, fallbackSrc]);
+  }, [src]);
 
   const candidates = useMemo(() => {
     const list: string[] = [];
-    if (src && src.trim() !== '') list.push(src.trim());
-    if (fallbackSrc && fallbackSrc.trim() !== '' && fallbackSrc.trim() !== src?.trim()) {
-      list.push(fallbackSrc.trim());
+    const trimmedSrc = src?.trim();
+    const trimmedFallback = fallbackSrc?.trim();
+    const trimmedAsync = asyncFallback?.trim();
+
+    if (trimmedSrc) list.push(trimmedSrc);
+    if (trimmedFallback && !list.includes(trimmedFallback)) {
+      list.push(trimmedFallback);
     }
-    if (asyncFallback && asyncFallback.trim() !== '' && !list.includes(asyncFallback.trim())) {
-      list.push(asyncFallback.trim());
+    if (trimmedAsync && !list.includes(trimmedAsync)) {
+      list.push(trimmedAsync);
     }
     return list;
   }, [src, fallbackSrc, asyncFallback]);
@@ -45,10 +52,11 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
 
   // If all synchronous candidate URLs are missing or failed, try async resolver once
   useEffect(() => {
-    if (!activeUrl && !triedAsync && resolveFallback) {
+    const resolver = resolveFallbackRef.current;
+    if (!activeUrl && !triedAsync && resolver) {
       let cancelled = false;
       setTriedAsync(true);
-      resolveFallback()
+      resolver()
         .then((resolved) => {
           if (!cancelled && resolved && resolved.trim() !== '') {
             setAsyncFallback(resolved.trim());
@@ -61,7 +69,7 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
         cancelled = true;
       };
     }
-  }, [activeUrl, triedAsync, resolveFallback]);
+  }, [activeUrl, triedAsync]);
 
   const markFailed = (url: string) => {
     setFailedUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
@@ -102,7 +110,7 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
     <img
       src={activeUrl}
       alt={alt}
-      referrerPolicy="no-referrer"
+      loading="lazy"
       className={className}
       onError={() => markFailed(activeUrl)}
       onLoad={(e) => {

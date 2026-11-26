@@ -67,12 +67,17 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({
   const [scrubTime, setScrubTime] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [displayedCoverArt, setDisplayedCoverArt] = useState<string>(currentTrack?.coverArt || '');
+  const lastAlbumIdRef = React.useRef<string | undefined>(currentTrack?.albumId);
 
   // Keep album cover art continuous and persistent across songs of the same album
   useEffect(() => {
     if (!currentTrack) return;
     if (currentTrack.coverArt && currentTrack.coverArt.trim() !== '') {
       setDisplayedCoverArt(currentTrack.coverArt);
+      lastAlbumIdRef.current = currentTrack.albumId;
+    } else if (currentTrack.albumId !== lastAlbumIdRef.current) {
+      setDisplayedCoverArt('');
+      lastAlbumIdRef.current = currentTrack.albumId;
     }
   }, [currentTrack?.id, currentTrack?.coverArt, currentTrack?.albumId]);
 

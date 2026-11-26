@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { AlertCircle, X, RotateCcw } from 'lucide-react';
 import { Artist, Album, Track, Genre, RepeatMode, MusicFolder } from './types/music';
 import { subsonicService } from './services/subsonic';
 import { audioEngine } from './services/audioEngine';
@@ -66,6 +67,7 @@ export default function App() {
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isShuffle, setIsShuffle] = useState<boolean>(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   const currentTrack: Track | null = queue[currentIndex] || null;
 
@@ -93,8 +95,11 @@ export default function App() {
 
   const startPlayingTrack = useCallback(
     (track: Track) => {
+      setPlaybackError(null);
       beginScrobbleSession(track);
-      audioEngine.playTrack(track.audioUrl, track.duration, 0);
+      const streamUrl = subsonicService.getStreamUrl(track.id) || track.audioUrl;
+      const fallbackUrl = subsonicService.getTranscodedStreamUrl(track.id);
+      audioEngine.playTrack(streamUrl, track.duration, 0, fallbackUrl);
       setIsPlaying(true);
     },
     [beginScrobbleSession]
@@ -140,13 +145,7 @@ export default function App() {
   const handleLoginSuccess = useCallback(() => {
     setIsAuthenticated(true);
     setServerConfig(subsonicService.getConfig());
-    loadLibrary();
-    if (selectedAlbumId) {
-      subsonicService.getAlbum(selectedAlbumId).then((alb) => {
-        setActiveAlbumObj(alb);
-      });
-    }
-  }, [loadLibrary, selectedAlbumId]);
+  }, []);
 
   const handleLogout = useCallback(() => {
     audioEngine.stop();
@@ -154,6 +153,7 @@ export default function App() {
     setQueue([]);
     setCurrentIndex(-1);
     setIsPlaying(false);
+    setPlaybackError(null);
     setIsNowPlayingOpen(false);
     setIsQueueOpen(false);
     setArtists([]);
@@ -283,6 +283,13 @@ export default function App() {
       },
       () => {
         handleTrackEnded();
+      },
+      (errorMsg) => {
+        setPlaybackError(errorMsg);
+        setIsPlaying(false);
+      },
+      (playing) => {
+        setIsPlaying(playing);
       }
     );
   }, [handleTrackEnded, currentTrack]);
@@ -584,6 +591,36 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* Playback Error Notice */}
+      {playbackError && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,32rem)] bg-red-950/95 border border-red-800/80 backdrop-blur-xl text-red-200 px-4 py-3 rounded-xl shadow-2xl flex items-start gap-3 text-xs">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <div className="flex-1 space-y-1">
+            <div className="font-semibold text-red-100">Playback Error</div>
+            <p className="text-red-300/90 leading-relaxed">{playbackError}</p>
+          </div>
+          {currentTrack && (
+            <button
+              type="button"
+              onClick={() => startPlayingTrack(currentTrack)}
+              className="px-2.5 py-1 rounded-lg bg-red-900/70 hover:bg-red-800 text-white font-medium flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+              title="Retry playback"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPlaybackError(null)}
+            className="p-1 text-red-400 hover:text-white transition-colors shrink-0 cursor-pointer"
+            aria-label="Dismiss playback error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Persistent Mini Player at bottom when browsing */}
       {!isNowPlayingOpen && (

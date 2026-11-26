@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Server, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
-import { SubsonicServerConfig } from '../types/music';
 import { subsonicService } from '../services/subsonic';
 
 interface ServerSettingsModalProps {
@@ -22,13 +21,29 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
   const [password, setPassword] = useState(currentConfig.password || '');
   const [useTokenAuth, setUseTokenAuth] = useState(currentConfig.useTokenAuth ?? true);
   const [scrobbleEnabled, setScrobbleEnabled] = useState(currentConfig.scrobbleEnabled ?? true);
+  const [streamFormat, setStreamFormat] = useState<'raw' | 'mp3'>(currentConfig.streamFormat || 'raw');
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; version?: string; error?: string } | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      const cfg = subsonicService.getConfig();
+      setUrl(cfg.url || '');
+      setUsername(cfg.username || '');
+      setPassword(cfg.password || '');
+      setUseTokenAuth(cfg.useTokenAuth ?? true);
+      setScrobbleEnabled(cfg.scrobbleEnabled ?? true);
+      setStreamFormat(cfg.streamFormat || 'raw');
+      setTestResult(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleTest = async () => {
-    if (!url || !username) {
+    const trimmedUrl = url.trim();
+    const trimmedUser = username.trim();
+    if (!trimmedUrl || !trimmedUser) {
       setTestResult({ success: false, error: 'Please enter both Server URL and Username.' });
       return;
     }
@@ -36,22 +51,32 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
     setIsTesting(true);
     setTestResult(null);
 
-    const result = await subsonicService.testConnection(url, username, password, useTokenAuth);
+    const result = await subsonicService.testConnection(trimmedUrl, trimmedUser, password, useTokenAuth);
     setIsTesting(false);
     setTestResult(result);
   };
 
   const handleSave = async () => {
-    if (!url || !username) return;
+    const trimmedUrl = url.trim();
+    const trimmedUser = username.trim();
+    if (!trimmedUrl || !trimmedUser) return;
+
+    let serverName = trimmedUrl;
+    try {
+      serverName = new URL(trimmedUrl.startsWith('http') ? trimmedUrl : `http://${trimmedUrl}`).hostname;
+    } catch {
+      // fallback to trimmedUrl
+    }
 
     subsonicService.saveConfig({
-      url,
-      username,
+      url: trimmedUrl,
+      username: trimmedUser,
       password,
       useTokenAuth,
       scrobbleEnabled,
+      streamFormat,
       isConnected: true,
-      serverName: new URL(url.startsWith('http') ? url : `http://${url}`).hostname,
+      serverName,
     });
 
     onConnected();
@@ -158,6 +183,20 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
                 Scrobble playback to Navidrome (ListenBrainz / Last.fm)
               </span>
             </label>
+
+            <div className="pt-1">
+              <label className="block text-xs font-medium text-neutral-300 mb-1.5">
+                Audio Streaming Format
+              </label>
+              <select
+                value={streamFormat}
+                onChange={(e) => setStreamFormat(e.target.value as 'raw' | 'mp3')}
+                className="w-full bg-neutral-900 border border-neutral-800 text-white text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-neutral-600"
+              >
+                <option value="raw">Direct Original Stream (Auto-fallback to MP3)</option>
+                <option value="mp3">Always Transcode to MP3 (320kbps)</option>
+              </select>
+            </div>
           </div>
 
           {/* Test connection result notice */}

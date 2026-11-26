@@ -115,19 +115,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     );
   }, [songs, searchQuery]);
 
+  // Sorted songs for alphabetical display and queue ordering
+  const sortedSongs = useMemo(() => {
+    return [...filteredSongs].sort((a, b) => a.title.localeCompare(b.title));
+  }, [filteredSongs]);
+
   // Group songs by first letter of title for alphabet scrubbing
   const groupedSongs = useMemo(() => {
     const groups: Record<string, Track[]> = {};
-    const sorted = [...filteredSongs].sort((a, b) => a.title.localeCompare(b.title));
 
-    for (const song of sorted) {
+    for (const song of sortedSongs) {
       const firstChar = song.title.charAt(0).toUpperCase();
       const key = /[A-Z]/.test(firstChar) ? firstChar : '#';
       if (!groups[key]) groups[key] = [];
       groups[key].push(song);
     }
     return groups;
-  }, [filteredSongs]);
+  }, [sortedSongs]);
 
   // Alphabet letters present in the library for the active tab
   const availableLetters = useMemo(() => {
@@ -585,8 +589,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             key={track.id}
                             onClick={() => {
                               if (onPlaySong) {
-                                const idx = filteredSongs.findIndex(t => t.id === track.id);
-                                const remaining = idx !== -1 ? filteredSongs.slice(idx) : [track];
+                                const idx = sortedSongs.findIndex(t => t.id === track.id);
+                                const remaining = idx !== -1 ? sortedSongs.slice(idx) : [track];
                                 onPlaySong(track, remaining);
                               }
                             }}
