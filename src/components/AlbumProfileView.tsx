@@ -81,7 +81,7 @@ export const AlbumProfileView: React.FC<AlbumProfileViewProps> = ({
   };
 
   const totalMinutes = Math.round(album.duration / 60);
-  const isConnected = subsonicService.isConnectedToServer() && !album.id.startsWith('alb-');
+  const isConnected = subsonicService.isConnectedToServer();
   const navidromeAlbumUrl = subsonicService.getNavidromeAlbumUrl(album.id);
   const obsidianAlbumUrl =
     typeof window !== 'undefined'

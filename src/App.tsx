@@ -11,10 +11,14 @@ import { MiniPlayer } from './components/MiniPlayer';
 import { QueueDrawer } from './components/QueueDrawer';
 import { ServerSettingsModal } from './components/ServerSettingsModal';
 import { DockerGuideModal } from './components/DockerGuideModal';
+import { LoginView } from './components/LoginView';
 
 type AppView = 'library' | 'artist' | 'album' | 'genre';
 
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
+    subsonicService.isConnectedToServer()
+  );
   // Navigation State
   const initialAlbumParam =
     typeof window !== 'undefined'
@@ -98,6 +102,10 @@ export default function App() {
 
   // Load Library Data
   const loadLibrary = useCallback(async (folderIdToLoad?: string) => {
+    if (!subsonicService.isConnectedToServer()) {
+      return;
+    }
+
     const activeFolderId = folderIdToLoad !== undefined ? folderIdToLoad : selectedMusicFolderId;
 
     const [fetchedFolders, fetchedAlbums, fetchedArtists, fetchedGenres, fetchedSongs] =
@@ -129,6 +137,40 @@ export default function App() {
     setServerConfig(subsonicService.getConfig());
   }, [selectedMusicFolderId]);
 
+  const handleLoginSuccess = useCallback(() => {
+    setIsAuthenticated(true);
+    setServerConfig(subsonicService.getConfig());
+    loadLibrary();
+    if (selectedAlbumId) {
+      subsonicService.getAlbum(selectedAlbumId).then((alb) => {
+        setActiveAlbumObj(alb);
+      });
+    }
+  }, [loadLibrary, selectedAlbumId]);
+
+  const handleLogout = useCallback(() => {
+    audioEngine.stop();
+    scrobbleTrackerRef.current = null;
+    setQueue([]);
+    setCurrentIndex(-1);
+    setIsPlaying(false);
+    setIsNowPlayingOpen(false);
+    setIsQueueOpen(false);
+    setArtists([]);
+    setAlbums([]);
+    setGenres([]);
+    setSongs([]);
+    setMusicFolders([{ id: 'all', name: 'All Libraries' }]);
+    setActiveArtistObj(null);
+    setActiveAlbumObj(null);
+    setSelectedArtistId(null);
+    setSelectedAlbumId(null);
+    setSelectedGenreName(null);
+    setCurrentView('library');
+    setServerConfig(subsonicService.getConfig());
+    setIsAuthenticated(false);
+  }, []);
+
   const handleSelectMusicFolder = (folderId: string) => {
     setSelectedMusicFolderId(folderId);
     if (typeof window !== 'undefined') {
@@ -142,30 +184,32 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadLibrary();
-  }, [loadLibrary]);
+    if (isAuthenticated) {
+      loadLibrary();
+    }
+  }, [isAuthenticated, loadLibrary]);
 
   // Handle selected artist change
   useEffect(() => {
-    if (selectedArtistId) {
+    if (isAuthenticated && selectedArtistId) {
       subsonicService.getArtist(selectedArtistId).then((art) => {
         setActiveArtistObj(art);
       });
     } else {
       setActiveArtistObj(null);
     }
-  }, [selectedArtistId]);
+  }, [isAuthenticated, selectedArtistId]);
 
   // Handle selected album change
   useEffect(() => {
-    if (selectedAlbumId) {
+    if (isAuthenticated && selectedAlbumId) {
       subsonicService.getAlbum(selectedAlbumId).then((alb) => {
         setActiveAlbumObj(alb);
       });
     } else {
       setActiveAlbumObj(null);
     }
-  }, [selectedAlbumId]);
+  }, [isAuthenticated, selectedAlbumId]);
 
   // Audio Engine Callbacks
   const handleTrackEnded = useCallback(() => {
@@ -462,6 +506,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
 
+  if (!isAuthenticated) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  }
+
   return (
     <div className="relative w-screen h-screen bg-black text-white flex flex-col overflow-hidden font-sans select-none">
       {/* Dynamic View Router */}
@@ -480,8 +528,7 @@ export default function App() {
             onSelectAlbum={handleNavigateToAlbum}
             onSelectGenre={handleSelectGenre}
             onPlayArtist={(art) => {
-              subsonicService.getArtist(art.id).then((fullArt) => {
-                const tracks = (fullArt?.albums || []).flatMap((a) => a.tracks || []);
+              subsonicService.getArtistTracks(art.id).then((tracks) => {
                 if (tracks.length > 0) playTracksList(tracks);
               });
             }}
@@ -529,7 +576,7 @@ export default function App() {
           <GenreDetailView
             genreName={selectedGenreName}
             albums={albums}
-            tracks={queue}
+            tracks={songs}
             onBack={handleBackToLibrary}
             onSelectAlbum={handleNavigateToAlbum}
             onPlayTrack={playTrackDirectly}
@@ -630,7 +677,7 @@ export default function App() {
         isOpen={isServerSettingsOpen}
         onClose={() => setIsServerSettingsOpen(false)}
         onConnected={loadLibrary}
-        onDisconnected={loadLibrary}
+        onDisconnected={handleLogout}
       />
 
       {/* Docker Guide Modal */}

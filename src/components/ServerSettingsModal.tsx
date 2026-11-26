@@ -59,7 +59,7 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
   };
 
   const handleDisconnect = () => {
-    subsonicService.setDemoMode();
+    subsonicService.disconnect();
     setTestResult(null);
     onDisconnected();
     onClose();
@@ -195,9 +195,9 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={handleDisconnect}
-                className="text-xs text-neutral-400 hover:text-white transition-colors"
+                className="text-xs text-red-400/90 hover:text-red-300 transition-colors cursor-pointer"
               >
-                Disconnect & Use Demo Library
+                Log Out / Disconnect
               </button>
             )}
           </div>

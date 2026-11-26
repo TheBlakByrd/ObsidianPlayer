@@ -1,5 +1,15 @@
 import { Artist, Album, Track, Genre, SubsonicServerConfig, MusicFolder, AlbumShare } from '../types/music';
-import { DEMO_ARTISTS, DEMO_ALBUMS, DEMO_TRACKS, DEMO_GENRES, DEMO_MUSIC_FOLDERS } from '../data/demoLibrary';
+
+const GENRE_ACCENT_PALETTE = [
+  '#38245e',
+  '#1f4959',
+  '#1e3f35',
+  '#634427',
+  '#4e222f',
+  '#2d3250',
+  '#354f52',
+  '#5c374c',
+];
 
 // Lightweight MD5 implementation for Subsonic token auth without heavy external dependencies
 function md5(string: string): string {
@@ -167,6 +177,17 @@ class SubsonicService {
   private artistCoverFallbackCache = new Map<string, string | null>();
   private artistCoverInflight = new Map<string, Promise<string | null>>();
 
+  constructor() {
+    this.config = this.loadConfig();
+  }
+
+  private clearCaches() {
+    this.albumCoverCache.clear();
+    this.artistAlbumCoverCache.clear();
+    this.artistCoverFallbackCache.clear();
+    this.artistCoverInflight.clear();
+  }
+
   public getCoverArtForAlbum(albumId?: string, albumName?: string): string {
     if (albumId && this.albumCoverCache.has(albumId)) {
       return this.albumCoverCache.get(albumId)!;
@@ -211,10 +232,6 @@ class SubsonicService {
     return stripped || undefined;
   }
 
-  constructor() {
-    this.config = this.loadConfig();
-  }
-
   private loadConfig(): SubsonicServerConfig {
     if (typeof window !== 'undefined') {
       try {
@@ -239,6 +256,7 @@ class SubsonicService {
 
   public saveConfig(newConfig: Partial<SubsonicServerConfig>) {
     this.config = { ...this.config, ...newConfig };
+    this.clearCaches();
     if (typeof window !== 'undefined') {
       localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.config));
     }
@@ -249,14 +267,14 @@ class SubsonicService {
   }
 
   public isConnectedToServer(): boolean {
-    return !!this.config.isConnected && !!this.config.url;
+    return !!this.config.isConnected && !!this.config.url && !!this.config.username;
   }
 
   public isScrobbleEnabled(): boolean {
     return this.isConnectedToServer() && this.config.scrobbleEnabled !== false;
   }
 
-  public setDemoMode() {
+  public disconnect() {
     this.saveConfig({ isConnected: false });
   }
 
@@ -281,11 +299,7 @@ class SubsonicService {
   }
 
   private buildUrl(endpoint: string, extraParams: Record<string, string | number> = {}): string {
-    let baseUrl = this.config.url.trim().replace(/\/+$/, '');
-    if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-      baseUrl = 'http://' + baseUrl;
-    }
-
+    const baseUrl = this.getNormalizedServerUrl();
     const authParams = this.generateAuthParams();
     const allParams = { ...authParams, ...extraParams };
     const query = Object.entries(allParams)
@@ -295,8 +309,22 @@ class SubsonicService {
     return `${baseUrl}/rest/${endpoint}.view?${query}`;
   }
 
+  public getNormalizedServerUrl(): string {
+    if (!this.config.url) return '';
+    let baseUrl = this.config.url.trim().replace(/\/+$/, '');
+    if (baseUrl && !baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
+      baseUrl = 'http://' + baseUrl;
+    }
+    return baseUrl;
+  }
+
   // Ping test
-  public async testConnection(serverUrl: string, username: string, password?: string, useTokenAuth = true): Promise<{ success: boolean; version?: string; error?: string }> {
+  public async testConnection(
+    serverUrl: string,
+    username: string,
+    password?: string,
+    useTokenAuth = true
+  ): Promise<{ success: boolean; version?: string; error?: string }> {
     try {
       let baseUrl = serverUrl.trim().replace(/\/+$/, '');
       if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
@@ -304,7 +332,7 @@ class SubsonicService {
       }
 
       const params: Record<string, string> = {
-        u: username,
+        u: username.trim(),
         v: '1.16.1',
         c: 'ObsidianSubsonic',
         f: 'json',
@@ -344,7 +372,7 @@ class SubsonicService {
 
   public async getMusicFolders(): Promise<MusicFolder[]> {
     if (!this.isConnectedToServer()) {
-      return [...DEMO_MUSIC_FOLDERS];
+      return [];
     }
 
     try {
@@ -370,16 +398,7 @@ class SubsonicService {
 
   public async getArtists(musicFolderId?: string): Promise<Artist[]> {
     if (!this.isConnectedToServer()) {
-      if (!musicFolderId || musicFolderId === 'all') {
-        return [...DEMO_ARTISTS];
-      }
-      if (musicFolderId === 'folder-hires') {
-        return DEMO_ARTISTS.filter(a => ['art-astral', 'art-nordic', 'art-amber', 'art-deep', 'art-zero'].includes(a.id));
-      }
-      if (musicFolderId === 'folder-soundtracks') {
-        return DEMO_ARTISTS.filter(a => ['art-astral', 'art-nordic', 'art-echoes', 'art-koto'].includes(a.id));
-      }
-      return DEMO_ARTISTS.filter(a => ['art-synthesian', 'art-amber', 'art-chronos', 'art-helios', 'art-midnight', 'art-velvet'].includes(a.id));
+      return [];
     }
 
     try {
@@ -419,12 +438,12 @@ class SubsonicService {
               (albumFallback && albumFallback !== primaryCover ? albumFallback : '');
 
             parsedArtists.push({
-              id: a.id,
-              name: a.name,
+              id: String(a.id),
+              name: a.name || 'Unknown Artist',
               coverArt: primaryCover,
               fallbackCoverArt: fallbackCover || undefined,
-              albumCount: a.albumCount || 1,
-              trackCount: (a.albumCount || 1) * 8,
+              albumCount: a.albumCount || 0,
+              trackCount: (a.albumCount || 0) * 8,
               genres: [],
             });
           }
@@ -432,14 +451,14 @@ class SubsonicService {
         return parsedArtists;
       }
     } catch (err) {
-      console.warn('Failed to fetch artists from Subsonic server, using demo library:', err);
+      console.warn('Failed to fetch artists from Subsonic server:', err);
     }
 
-    return [...DEMO_ARTISTS];
+    return [];
   }
 
   public async resolveArtistFallbackCover(artistId: string, artistName?: string): Promise<string | null> {
-    if (!this.isConnectedToServer() || !artistId || artistId.startsWith('art-')) {
+    if (!this.isConnectedToServer() || !artistId) {
       return null;
     }
 
@@ -457,7 +476,6 @@ class SubsonicService {
 
     const promise = (async (): Promise<string | null> => {
       try {
-        // Check artist albums first via getArtist, and artist info via getArtistInfo2
         const [artistRes, infoRes] = await Promise.allSettled([
           fetch(this.buildUrl('getArtist', { id: artistId })).then((r) => r.json()),
           fetch(this.buildUrl('getArtistInfo2', { id: artistId })).then((r) => r.json()),
@@ -510,9 +528,8 @@ class SubsonicService {
   }
 
   public async getArtist(artistId: string): Promise<Artist | null> {
-    if (!this.isConnectedToServer() || artistId.startsWith('art-')) {
-      const found = DEMO_ARTISTS.find(a => a.id === artistId);
-      return found || null;
+    if (!this.isConnectedToServer()) {
+      return null;
     }
 
     try {
@@ -538,12 +555,12 @@ class SubsonicService {
           const coverId = alb.coverArt || alb.id;
           const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
           if (coverUrl) {
-            this.albumCoverCache.set(alb.id, coverUrl);
+            this.albumCoverCache.set(String(alb.id), coverUrl);
           }
           return {
-            id: alb.id,
+            id: String(alb.id),
             title: alb.title || alb.name,
-            artistId: rawArtist.id,
+            artistId: String(rawArtist.id),
             artist: rawArtist.name,
             coverArt: coverUrl,
             songCount: alb.songCount || 0,
@@ -555,9 +572,9 @@ class SubsonicService {
 
         const firstAlbumCover = albums.find((a) => a.coverArt)?.coverArt || '';
         if (firstAlbumCover) {
-          this.artistAlbumCoverCache.set(rawArtist.id, firstAlbumCover);
+          this.artistAlbumCoverCache.set(String(rawArtist.id), firstAlbumCover);
           if (rawArtist.name) {
-            this.artistAlbumCoverCache.set(rawArtist.name.toLowerCase(), firstAlbumCover);
+            this.artistAlbumCoverCache.set(String(rawArtist.name).toLowerCase(), firstAlbumCover);
           }
         }
 
@@ -574,7 +591,7 @@ class SubsonicService {
           (firstAlbumCover && firstAlbumCover !== primaryCover ? firstAlbumCover : '');
 
         return {
-          id: rawArtist.id,
+          id: String(rawArtist.id),
           name: rawArtist.name,
           coverArt: primaryCover,
           fallbackCoverArt: fallbackCover || undefined,
@@ -589,12 +606,22 @@ class SubsonicService {
       console.warn('Failed to get artist:', err);
     }
 
-    return DEMO_ARTISTS.find(a => a.id === artistId) || null;
+    return null;
+  }
+
+  public async getArtistTracks(artistId: string): Promise<Track[]> {
+    const artist = await this.getArtist(artistId);
+    if (!artist || !artist.albums || artist.albums.length === 0) return [];
+
+    const fetchedAlbums = await Promise.all(
+      artist.albums.map((alb) => this.getAlbum(alb.id))
+    );
+    return fetchedAlbums.flatMap((alb) => alb?.tracks || []);
   }
 
   public async getAlbum(albumId: string): Promise<Album | null> {
-    if (!this.isConnectedToServer() || albumId.startsWith('alb-')) {
-      return DEMO_ALBUMS.find(a => a.id === albumId) || null;
+    if (!this.isConnectedToServer()) {
+      return null;
     }
 
     try {
@@ -607,24 +634,29 @@ class SubsonicService {
         const albumCoverId = alb.coverArt || alb.id;
         const coverArtUrl = albumCoverId ? this.buildUrl('getCoverArt', { id: albumCoverId, size: 600 }) : '';
         if (coverArtUrl) {
-          this.albumCoverCache.set(alb.id, coverArtUrl);
+          this.albumCoverCache.set(String(alb.id), coverArtUrl);
           if (alb.title || alb.name) {
-            this.albumCoverCache.set((alb.title || alb.name).toLowerCase(), coverArtUrl);
+            this.albumCoverCache.set(String(alb.title || alb.name).toLowerCase(), coverArtUrl);
           }
         }
 
-        const tracks: Track[] = (alb.song || []).map((s: any, idx: number) => {
-          // Primary authoritative artwork is the album cover so song 2+ NEVER loses its artwork!
+        const rawSongs = alb.song
+          ? Array.isArray(alb.song)
+            ? alb.song
+            : [alb.song]
+          : [];
+
+        const tracks: Track[] = rawSongs.map((s: any, idx: number) => {
           const trackCoverId = s.coverArt;
           const trackCoverUrl = trackCoverId ? this.buildUrl('getCoverArt', { id: trackCoverId, size: 600 }) : '';
           const finalCoverArt = coverArtUrl || trackCoverUrl;
 
           return {
-            id: s.id,
+            id: String(s.id),
             title: s.title,
-            artistId: s.artistId || alb.artistId,
-            artist: s.artist || alb.artist,
-            albumId: alb.id,
+            artistId: String(s.artistId || alb.artistId || ''),
+            artist: s.artist || alb.artist || 'Unknown Artist',
+            albumId: String(alb.id),
             album: alb.title || alb.name,
             duration: s.duration || 180,
             trackNumber: s.track || idx + 1,
@@ -638,10 +670,10 @@ class SubsonicService {
         });
 
         return {
-          id: alb.id,
+          id: String(alb.id),
           title: alb.title || alb.name,
-          artistId: alb.artistId,
-          artist: alb.artist,
+          artistId: String(alb.artistId || ''),
+          artist: alb.artist || 'Unknown Artist',
           coverArt: coverArtUrl,
           songCount: alb.songCount || tracks.length,
           duration: alb.duration || tracks.reduce((acc, t) => acc + t.duration, 0),
@@ -654,21 +686,12 @@ class SubsonicService {
       console.warn('Failed to get album:', err);
     }
 
-    return DEMO_ALBUMS.find(a => a.id === albumId) || null;
+    return null;
   }
 
   public async getGenres(musicFolderId?: string): Promise<Genre[]> {
     if (!this.isConnectedToServer()) {
-      if (!musicFolderId || musicFolderId === 'all') {
-        return [...DEMO_GENRES];
-      }
-      if (musicFolderId === 'folder-hires') {
-        return DEMO_GENRES.filter(g => ['Ambient Space', 'Modern Classical', 'Noir Jazz'].includes(g.name));
-      }
-      if (musicFolderId === 'folder-soundtracks') {
-        return DEMO_GENRES.filter(g => ['Ambient Space', 'Modern Classical', 'Post-Rock', 'Organic Electronic'].includes(g.name));
-      }
-      return DEMO_GENRES.filter(g => ['Electronic', 'Noir Jazz', 'Modern Classical', 'Synthwave', 'Lo-Fi Chill'].includes(g.name));
+      return [];
     }
 
     try {
@@ -686,28 +709,19 @@ class SubsonicService {
           name: g.value || g.name,
           songCount: g.songCount || 0,
           albumCount: g.albumCount || 0,
-          accentColor: DEMO_GENRES[i % DEMO_GENRES.length]?.accentColor || '#38245e',
+          accentColor: GENRE_ACCENT_PALETTE[i % GENRE_ACCENT_PALETTE.length],
         }));
       }
     } catch (err) {
       console.warn('Failed to get genres:', err);
     }
 
-    return [...DEMO_GENRES];
+    return [];
   }
 
   public async getAllAlbums(musicFolderId?: string): Promise<Album[]> {
     if (!this.isConnectedToServer()) {
-      if (!musicFolderId || musicFolderId === 'all') {
-        return [...DEMO_ALBUMS];
-      }
-      if (musicFolderId === 'folder-hires') {
-        return DEMO_ALBUMS.filter(a => ['alb-void', 'alb-neoclassica', 'alb-resonance', 'alb-deep', 'alb-zero'].includes(a.id));
-      }
-      if (musicFolderId === 'folder-soundtracks') {
-        return DEMO_ALBUMS.filter(a => ['alb-void', 'alb-neoclassica', 'alb-echoes', 'alb-koto'].includes(a.id));
-      }
-      return DEMO_ALBUMS.filter(a => ['alb-orbits', 'alb-resonance', 'alb-chronos', 'alb-helios', 'alb-midnight', 'alb-velvet'].includes(a.id));
+      return [];
     }
 
     try {
@@ -738,22 +752,22 @@ class SubsonicService {
             const coverId = a.coverArt || a.id;
             const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
             if (coverUrl) {
-              this.albumCoverCache.set(a.id, coverUrl);
+              this.albumCoverCache.set(String(a.id), coverUrl);
               if (a.title || a.name) {
-                this.albumCoverCache.set((a.title || a.name).toLowerCase(), coverUrl);
+                this.albumCoverCache.set(String(a.title || a.name).toLowerCase(), coverUrl);
               }
-              if (a.artistId && !this.artistAlbumCoverCache.has(a.artistId)) {
-                this.artistAlbumCoverCache.set(a.artistId, coverUrl);
+              if (a.artistId && !this.artistAlbumCoverCache.has(String(a.artistId))) {
+                this.artistAlbumCoverCache.set(String(a.artistId), coverUrl);
               }
               if (a.artist && !this.artistAlbumCoverCache.has(String(a.artist).toLowerCase())) {
                 this.artistAlbumCoverCache.set(String(a.artist).toLowerCase(), coverUrl);
               }
             }
             allAlbums.push({
-              id: a.id,
+              id: String(a.id),
               title: a.title || a.name,
-              artistId: a.artistId,
-              artist: a.artist,
+              artistId: String(a.artistId || ''),
+              artist: a.artist || 'Unknown Artist',
               coverArt: coverUrl,
               songCount: a.songCount || 0,
               duration: a.duration || 0,
@@ -770,28 +784,17 @@ class SubsonicService {
         }
       }
 
-      if (allAlbums.length > 0) {
-        return allAlbums;
-      }
+      return allAlbums;
     } catch (err) {
       console.warn('Failed to get albums:', err);
     }
 
-    return [...DEMO_ALBUMS];
+    return [];
   }
 
   public async getAllSongs(musicFolderId?: string): Promise<Track[]> {
     if (!this.isConnectedToServer()) {
-      if (!musicFolderId || musicFolderId === 'all') {
-        return [...DEMO_TRACKS];
-      }
-      if (musicFolderId === 'folder-hires') {
-        return DEMO_TRACKS.filter(t => ['alb-void', 'alb-neoclassica', 'alb-resonance', 'alb-deep', 'alb-zero'].includes(t.albumId));
-      }
-      if (musicFolderId === 'folder-soundtracks') {
-        return DEMO_TRACKS.filter(t => ['alb-void', 'alb-neoclassica', 'alb-echoes', 'alb-koto'].includes(t.albumId));
-      }
-      return DEMO_TRACKS.filter(t => ['alb-orbits', 'alb-resonance', 'alb-chronos', 'alb-helios', 'alb-midnight', 'alb-velvet'].includes(t.albumId));
+      return [];
     }
 
     try {
@@ -804,14 +807,16 @@ class SubsonicService {
       const data = await res.json();
       const subRes = data['subsonic-response'];
       if (subRes?.status === 'ok' && subRes.randomSongs?.song) {
-        const list = Array.isArray(subRes.randomSongs.song) ? subRes.randomSongs.song : [subRes.randomSongs.song];
+        const list = Array.isArray(subRes.randomSongs.song)
+          ? subRes.randomSongs.song
+          : [subRes.randomSongs.song];
         return list.map((s: any, idx: number) => {
-          const albumCoverUrl = this.getCoverArtForAlbum(s.albumId, s.album);
           const songCoverUrl = s.coverArt ? this.buildUrl('getCoverArt', { id: s.coverArt, size: 500 }) : '';
+          const albumCoverUrl = this.getCoverArtForAlbum(s.albumId, s.album);
           const finalCover = songCoverUrl || albumCoverUrl;
 
           if (s.albumId && finalCover) {
-            this.albumCoverCache.set(s.albumId, finalCover);
+            this.albumCoverCache.set(String(s.albumId), finalCover);
           }
 
           return {
@@ -836,11 +841,11 @@ class SubsonicService {
       console.warn('Failed to get songs from server:', err);
     }
 
-    return [...DEMO_TRACKS];
+    return [];
   }
 
   public async scrobble(trackId: string, submission: boolean, timeMs?: number): Promise<boolean> {
-    if (!this.isScrobbleEnabled() || !trackId || trackId.startsWith('t-')) {
+    if (!this.isScrobbleEnabled() || !trackId) {
       return false;
     }
 
@@ -863,17 +868,8 @@ class SubsonicService {
     }
   }
 
-  public getNormalizedServerUrl(): string {
-    if (!this.config.url) return '';
-    let baseUrl = this.config.url.trim().replace(/\/+$/, '');
-    if (baseUrl && !baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-      baseUrl = 'http://' + baseUrl;
-    }
-    return baseUrl;
-  }
-
   public getNavidromeAlbumUrl(albumId: string): string | null {
-    if (!this.isConnectedToServer() || albumId.startsWith('alb-')) {
+    if (!this.isConnectedToServer()) {
       return null;
     }
     const baseUrl = this.getNormalizedServerUrl();
@@ -885,12 +881,11 @@ class SubsonicService {
     albumId: string,
     description?: string,
     expiresMs?: number
-  ): Promise<{ success: boolean; share?: AlbumShare; error?: string; isDemo?: boolean }> {
-    if (!this.isConnectedToServer() || albumId.startsWith('alb-')) {
+  ): Promise<{ success: boolean; share?: AlbumShare; error?: string }> {
+    if (!this.isConnectedToServer()) {
       return {
         success: false,
-        isDemo: true,
-        error: 'Connect a Navidrome server in settings to generate a live public share link.',
+        error: 'Not connected to a Navidrome server.',
       };
     }
 
@@ -946,21 +941,76 @@ class SubsonicService {
   }
 
   public async search(query: string): Promise<{ artists: Artist[]; albums: Album[]; tracks: Track[] }> {
-    const q = query.trim().toLowerCase();
-    if (!q) {
+    const q = query.trim();
+    if (!q || !this.isConnectedToServer()) {
       return { artists: [], albums: [], tracks: [] };
     }
 
-    // In demo mode or offline
-    const matchedArtists = DEMO_ARTISTS.filter(a => a.name.toLowerCase().includes(q));
-    const matchedAlbums = DEMO_ALBUMS.filter(a => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q));
-    const matchedTracks = DEMO_TRACKS.filter(t => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q) || t.album.toLowerCase().includes(q));
+    try {
+      const url = this.buildUrl('search3', {
+        query: q,
+        artistCount: 30,
+        albumCount: 30,
+        songCount: 50,
+      });
+      const res = await fetch(url);
+      const data = await res.json();
+      const result = data['subsonic-response']?.searchResult3;
+      if (!result) return { artists: [], albums: [], tracks: [] };
 
-    return {
-      artists: matchedArtists,
-      albums: matchedAlbums,
-      tracks: matchedTracks,
-    };
+      const rawArtists = result.artist
+        ? Array.isArray(result.artist) ? result.artist : [result.artist]
+        : [];
+      const rawAlbums = result.album
+        ? Array.isArray(result.album) ? result.album : [result.album]
+        : [];
+      const rawSongs = result.song
+        ? Array.isArray(result.song) ? result.song : [result.song]
+        : [];
+
+      const artists: Artist[] = rawArtists.map((a: any) => ({
+        id: String(a.id),
+        name: a.name || 'Unknown Artist',
+        coverArt: a.coverArt ? this.buildUrl('getCoverArt', { id: a.coverArt, size: 500 }) : this.getFallbackCoverForArtist(String(a.id), a.name),
+        albumCount: a.albumCount || 0,
+        trackCount: (a.albumCount || 0) * 8,
+        genres: [],
+      }));
+
+      const albums: Album[] = rawAlbums.map((a: any) => ({
+        id: String(a.id),
+        title: a.title || a.name,
+        artistId: String(a.artistId || ''),
+        artist: a.artist || 'Unknown Artist',
+        coverArt: (a.coverArt || a.id) ? this.buildUrl('getCoverArt', { id: a.coverArt || a.id, size: 500 }) : '',
+        songCount: a.songCount || 0,
+        duration: a.duration || 0,
+        year: a.year || 2024,
+        genre: a.genre || 'Music',
+      }));
+
+      const tracks: Track[] = rawSongs.map((s: any, idx: number) => ({
+        id: String(s.id),
+        title: s.title || s.name || `Track ${idx + 1}`,
+        artistId: String(s.artistId || ''),
+        artist: s.artist || 'Unknown Artist',
+        albumId: String(s.albumId || ''),
+        album: s.album || 'Unknown Album',
+        duration: s.duration || 180,
+        trackNumber: s.track || idx + 1,
+        coverArt: s.coverArt ? this.buildUrl('getCoverArt', { id: s.coverArt, size: 500 }) : this.getCoverArtForAlbum(s.albumId, s.album),
+        audioUrl: this.buildUrl('stream', { id: s.id }),
+        bitRate: s.bitRate,
+        format: s.suffix ? `${s.suffix.toUpperCase()} ${s.bitRate ? s.bitRate + 'kbps' : ''}` : 'Audio',
+        year: s.year,
+        genre: s.genre,
+      }));
+
+      return { artists, albums, tracks };
+    } catch (err) {
+      console.warn('Search failed:', err);
+      return { artists: [], albums: [], tracks: [] };
+    }
   }
 }
 
