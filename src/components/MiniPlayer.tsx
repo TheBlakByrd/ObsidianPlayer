@@ -1,6 +1,7 @@
 import React from 'react';
 import { Play, Pause, SkipBack, SkipForward, Maximize2, ListMusic, Volume2, VolumeX } from 'lucide-react';
 import { Track } from '../types/music';
+import { ArtworkImage } from './ArtworkImage';
 
 interface MiniPlayerProps {
   currentTrack: Track | null;
@@ -70,10 +71,10 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             className="w-12 h-12 rounded-lg overflow-hidden bg-neutral-900 border border-neutral-800 shrink-0 cursor-pointer group relative shadow-md"
             title="Expand Now Playing"
           >
-            <img
+            <ArtworkImage
               src={currentTrack.coverArt}
               alt={currentTrack.album}
-              referrerPolicy="no-referrer"
+              variant="album"
               className="w-full h-full object-cover group-hover:scale-105 transition-transform"
             />
             <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">

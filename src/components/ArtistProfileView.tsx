@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, Play, Shuffle } from 'lucide-react';
 import { Artist, Track } from '../types/music';
+import { ArtworkImage } from './ArtworkImage';
 
 interface ArtistProfileViewProps {
   artist: Artist;
@@ -53,10 +54,11 @@ export const ArtistProfileView: React.FC<ArtistProfileViewProps> = ({
       {/* Artist Hero Banner */}
       <div className="px-6 sm:px-10 py-8 flex flex-col md:flex-row items-start md:items-end gap-6 max-w-7xl mx-auto w-full">
         <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-2xl overflow-hidden bg-neutral-900 border border-neutral-800 shadow-2xl shrink-0">
-          <img
+          <ArtworkImage
             src={artist.coverArt}
+            fallbackSrc={artist.fallbackCoverArt || artist.albums?.[0]?.coverArt}
             alt={artist.name}
-            referrerPolicy="no-referrer"
+            variant="artist"
             className="w-full h-full object-cover"
           />
         </div>
@@ -124,10 +126,10 @@ export const ArtistProfileView: React.FC<ArtistProfileViewProps> = ({
                 className="group cursor-pointer select-none"
               >
                 <div className="w-full aspect-square rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800 mb-2.5 shadow-md group-hover:border-neutral-700 transition-colors">
-                  <img
+                  <ArtworkImage
                     src={album.coverArt}
                     alt={album.title}
-                    referrerPolicy="no-referrer"
+                    variant="album"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   />
                 </div>

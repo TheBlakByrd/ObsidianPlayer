@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Track, RepeatMode } from '../types/music';
 import { extractDominantColor, ColorPalette } from '../services/colorExtractor';
+import { ArtworkImage } from './ArtworkImage';
 
 interface NowPlayingViewProps {
   currentTrack: Track | null;
@@ -198,11 +199,12 @@ export const NowPlayingView: React.FC<NowPlayingViewProps> = ({
       <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 max-w-xl mx-auto w-full min-h-0 my-auto py-2">
         {/* Big Album Art in the Center - responsive max-height to guarantee text is always visible */}
         <div className="relative group w-auto max-w-[320px] sm:max-w-[380px] md:max-w-[420px] aspect-square max-h-[38vh] sm:max-h-[44vh] mx-auto mb-4 sm:mb-6 shrink">
-          <div className="w-full h-full rounded-2xl overflow-hidden shadow-[0_24px_60px_-15px_rgba(0,0,0,0.9)] ring-1 ring-white/10 transition-transform duration-500 ease-out">
-            <img
+          <div className="w-full h-full rounded-2xl overflow-hidden bg-neutral-900 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.9)] ring-1 ring-white/10 transition-transform duration-500 ease-out">
+            <ArtworkImage
               src={currentTrack.coverArt || displayedCoverArt}
+              fallbackSrc={displayedCoverArt}
               alt={currentTrack.album || currentTrack.title}
-              referrerPolicy="no-referrer"
+              variant="album"
               className="w-full h-full object-cover select-none"
             />
           </div>

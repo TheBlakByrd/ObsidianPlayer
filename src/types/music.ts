@@ -33,6 +33,7 @@ export interface Artist {
   id: string;
   name: string;
   coverArt: string;
+  fallbackCoverArt?: string;
   albumCount: number;
   trackCount: number;
   genres: string[];
@@ -59,6 +60,7 @@ export interface SubsonicServerConfig {
   isConnected: boolean;
   serverVersion?: string;
   serverName?: string;
+  scrobbleEnabled?: boolean;
 }
 
 export interface MusicFolder {

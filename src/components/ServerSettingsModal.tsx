@@ -21,6 +21,7 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
   const [username, setUsername] = useState(currentConfig.username || '');
   const [password, setPassword] = useState(currentConfig.password || '');
   const [useTokenAuth, setUseTokenAuth] = useState(currentConfig.useTokenAuth ?? true);
+  const [scrobbleEnabled, setScrobbleEnabled] = useState(currentConfig.scrobbleEnabled ?? true);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; version?: string; error?: string } | null>(null);
 
@@ -48,6 +49,7 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
       username,
       password,
       useTokenAuth,
+      scrobbleEnabled,
       isConnected: true,
       serverName: new URL(url.startsWith('http') ? url : `http://${url}`).hostname,
     });
@@ -131,18 +133,32 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Token Auth Checkbox */}
-          <label className="flex items-center gap-2 cursor-pointer pt-1 select-none">
-            <input
-              type="checkbox"
-              checked={useTokenAuth}
-              onChange={(e) => setUseTokenAuth(e.target.checked)}
-              className="rounded bg-neutral-900 border-neutral-700 text-white focus:ring-0 cursor-pointer"
-            />
-            <span className="text-xs text-neutral-300">
-              Use OpenSubsonic MD5 Token Authentication (Recommended)
-            </span>
-          </label>
+          {/* Token Auth & Scrobble Checkboxes */}
+          <div className="space-y-2.5 pt-1">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={useTokenAuth}
+                onChange={(e) => setUseTokenAuth(e.target.checked)}
+                className="rounded bg-neutral-900 border-neutral-700 text-white focus:ring-0 cursor-pointer"
+              />
+              <span className="text-xs text-neutral-300">
+                Use OpenSubsonic MD5 Token Authentication (Recommended)
+              </span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={scrobbleEnabled}
+                onChange={(e) => setScrobbleEnabled(e.target.checked)}
+                className="rounded bg-neutral-900 border-neutral-700 text-white focus:ring-0 cursor-pointer"
+              />
+              <span className="text-xs text-neutral-300">
+                Scrobble playback to Navidrome (ListenBrainz / Last.fm)
+              </span>
+            </label>
+          </div>
 
           {/* Test connection result notice */}
           {testResult && (

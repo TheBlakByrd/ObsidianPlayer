@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Play, Trash2, ListMusic } from 'lucide-react';
 import { Track } from '../types/music';
+import { ArtworkImage } from './ArtworkImage';
 
 interface QueueDrawerProps {
   isOpen: boolean;
@@ -86,10 +87,10 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
                     className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
                   >
                     <div className="w-10 h-10 rounded-lg overflow-hidden bg-neutral-900 shrink-0 relative">
-                      <img
+                      <ArtworkImage
                         src={track.coverArt}
                         alt={track.album}
-                        referrerPolicy="no-referrer"
+                        variant="album"
                         className="w-full h-full object-cover"
                       />
                       {isCurrent && (

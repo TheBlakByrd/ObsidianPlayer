@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, Play, Disc } from 'lucide-react';
 import { Album, Track } from '../types/music';
+import { ArtworkImage } from './ArtworkImage';
 
 interface GenreDetailViewProps {
   genreName: string;
@@ -92,10 +93,10 @@ export const GenreDetailView: React.FC<GenreDetailViewProps> = ({
                   className="group cursor-pointer select-none"
                 >
                   <div className="w-full aspect-square rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800 mb-2.5 shadow-md group-hover:border-neutral-700 transition-colors">
-                    <img
+                    <ArtworkImage
                       src={alb.coverArt}
                       alt={alb.title}
-                      referrerPolicy="no-referrer"
+                      variant="album"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     />
                   </div>
@@ -126,10 +127,10 @@ export const GenreDetailView: React.FC<GenreDetailViewProps> = ({
                 >
                   <div className="flex items-center gap-4 min-w-0">
                     <div className="w-9 h-9 rounded-lg overflow-hidden bg-neutral-900 shrink-0">
-                      <img
+                      <ArtworkImage
                         src={track.coverArt}
                         alt={track.album}
-                        referrerPolicy="no-referrer"
+                        variant="album"
                         className="w-full h-full object-cover"
                       />
                     </div>

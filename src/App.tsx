@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Artist, Album, Track, Genre, RepeatMode, MusicFolder } from './types/music';
 import { subsonicService } from './services/subsonic';
 import { audioEngine } from './services/audioEngine';
@@ -65,21 +65,66 @@ export default function App() {
 
   const currentTrack: Track | null = queue[currentIndex] || null;
 
+  // Scrobble session tracker (ListenBrainz / Last.fm via Navidrome scrobble.view)
+  const scrobbleTrackerRef = useRef<{
+    trackId: string;
+    startedAtMs: number;
+    lastTime: number;
+    accumulatedSec: number;
+    scrobbled: boolean;
+  } | null>(null);
+
+  const beginScrobbleSession = useCallback((track: Track) => {
+    const now = Date.now();
+    scrobbleTrackerRef.current = {
+      trackId: track.id,
+      startedAtMs: now,
+      lastTime: 0,
+      accumulatedSec: 0,
+      scrobbled: false,
+    };
+    // Send Subsonic "Now Playing" notification (submission=false)
+    subsonicService.scrobble(track.id, false, now);
+  }, []);
+
+  const startPlayingTrack = useCallback(
+    (track: Track) => {
+      beginScrobbleSession(track);
+      audioEngine.playTrack(track.audioUrl, track.duration, 0);
+      setIsPlaying(true);
+    },
+    [beginScrobbleSession]
+  );
+
   // Load Library Data
   const loadLibrary = useCallback(async (folderIdToLoad?: string) => {
     const activeFolderId = folderIdToLoad !== undefined ? folderIdToLoad : selectedMusicFolderId;
 
-    const fetchedFolders = await subsonicService.getMusicFolders();
+    const [fetchedFolders, fetchedAlbums, fetchedArtists, fetchedGenres, fetchedSongs] =
+      await Promise.all([
+        subsonicService.getMusicFolders(),
+        subsonicService.getAllAlbums(activeFolderId),
+        subsonicService.getArtists(activeFolderId),
+        subsonicService.getGenres(activeFolderId),
+        subsonicService.getAllSongs(activeFolderId),
+      ]);
+
+    // Enrich artists with fallback album artwork collected during getAllAlbums
+    const enrichedArtists = fetchedArtists.map((artist) => {
+      if (artist.fallbackCoverArt && artist.coverArt) return artist;
+      const fallback = subsonicService.getFallbackCoverForArtist(artist.id, artist.name);
+      if (!fallback) return artist;
+      return {
+        ...artist,
+        coverArt: artist.coverArt || fallback,
+        fallbackCoverArt: artist.fallbackCoverArt || (fallback !== artist.coverArt ? fallback : undefined),
+      };
+    });
+
     setMusicFolders(fetchedFolders);
-
-    const fetchedArtists = await subsonicService.getArtists(activeFolderId);
-    const fetchedGenres = await subsonicService.getGenres(activeFolderId);
-    const fetchedAlbums = await subsonicService.getAllAlbums(activeFolderId);
-    const fetchedSongs = await subsonicService.getAllSongs(activeFolderId);
-
-    setArtists(fetchedArtists);
-    setGenres(fetchedGenres);
     setAlbums(fetchedAlbums);
+    setArtists(enrichedArtists);
+    setGenres(fetchedGenres);
     setSongs(fetchedSongs);
     setServerConfig(subsonicService.getConfig());
   }, [selectedMusicFolderId]);
@@ -124,9 +169,19 @@ export default function App() {
 
   // Audio Engine Callbacks
   const handleTrackEnded = useCallback(() => {
+    // Submit final scrobble if track finished naturally and hadn't scrobbled yet (e.g. short tracks)
+    const tracker = scrobbleTrackerRef.current;
+    if (tracker && !tracker.scrobbled && currentTrack && tracker.trackId === currentTrack.id) {
+      const effectiveDur = currentTrack.duration || 0;
+      if (tracker.accumulatedSec >= Math.min(effectiveDur * 0.5, 10)) {
+        tracker.scrobbled = true;
+        subsonicService.scrobble(tracker.trackId, true, tracker.startedAtMs);
+      }
+    }
+
     if (repeatMode === 'one' && currentTrack) {
       audioEngine.seek(0);
-      audioEngine.playTrack(currentTrack.audioUrl, currentTrack.duration, 0);
+      startPlayingTrack(currentTrack);
       return;
     }
 
@@ -136,8 +191,7 @@ export default function App() {
       const nextIdx = Math.floor(Math.random() * queue.length);
       setCurrentIndex(nextIdx);
       const nextTrack = queue[nextIdx];
-      audioEngine.playTrack(nextTrack.audioUrl, nextTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(nextTrack);
       return;
     }
 
@@ -148,29 +202,46 @@ export default function App() {
         nextTrack.coverArt = currentTrack.coverArt;
       }
       setCurrentIndex(nextIdx);
-      audioEngine.playTrack(nextTrack.audioUrl, nextTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(nextTrack);
     } else if (repeatMode === 'all') {
       setCurrentIndex(0);
       const nextTrack = queue[0];
-      audioEngine.playTrack(nextTrack.audioUrl, nextTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(nextTrack);
     } else {
       setIsPlaying(false);
     }
-  }, [queue, currentIndex, repeatMode, isShuffle, currentTrack]);
+  }, [queue, currentIndex, repeatMode, isShuffle, currentTrack, startPlayingTrack]);
 
   useEffect(() => {
     audioEngine.setCallbacks(
       (time, dur) => {
         setCurrentTime(time);
         setDuration(dur);
+
+        const tracker = scrobbleTrackerRef.current;
+        if (tracker && currentTrack && tracker.trackId === currentTrack.id) {
+          const delta = time - tracker.lastTime;
+          if (delta > 0 && delta < 3) {
+            tracker.accumulatedSec += delta;
+          }
+          tracker.lastTime = time;
+
+          // Standard ListenBrainz / Last.fm rule: scrobble after 50% of duration or 4 minutes (240s)
+          const effectiveDur = dur > 0 ? dur : currentTrack.duration;
+          if (!tracker.scrobbled && effectiveDur >= 30) {
+            const threshold = Math.min(effectiveDur * 0.5, 240);
+            if (tracker.accumulatedSec >= threshold) {
+              tracker.scrobbled = true;
+              subsonicService.scrobble(tracker.trackId, true, tracker.startedAtMs);
+            }
+          }
+        }
       },
       () => {
         handleTrackEnded();
       }
     );
-  }, [handleTrackEnded]);
+  }, [handleTrackEnded, currentTrack]);
 
   // Playback Control Handlers
   const handlePlayPause = () => {
@@ -188,6 +259,9 @@ export default function App() {
     if (currentTime > 4) {
       audioEngine.seek(0);
       setCurrentTime(0);
+      if (scrobbleTrackerRef.current) {
+        scrobbleTrackerRef.current.lastTime = 0;
+      }
       return;
     }
 
@@ -200,14 +274,12 @@ export default function App() {
         prevTrack.coverArt = currentTrack.coverArt;
       }
       setCurrentIndex(prevIdx);
-      audioEngine.playTrack(prevTrack.audioUrl, prevTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(prevTrack);
     } else if (repeatMode === 'all') {
       const lastIdx = queue.length - 1;
       const lastTrack = queue[lastIdx];
       setCurrentIndex(lastIdx);
-      audioEngine.playTrack(lastTrack.audioUrl, lastTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(lastTrack);
     }
   };
 
@@ -218,8 +290,7 @@ export default function App() {
       const nextIdx = Math.floor(Math.random() * queue.length);
       const nextTrack = queue[nextIdx];
       setCurrentIndex(nextIdx);
-      audioEngine.playTrack(nextTrack.audioUrl, nextTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(nextTrack);
       return;
     }
 
@@ -230,19 +301,20 @@ export default function App() {
         nextTrack.coverArt = currentTrack.coverArt;
       }
       setCurrentIndex(nextIdx);
-      audioEngine.playTrack(nextTrack.audioUrl, nextTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(nextTrack);
     } else if (repeatMode === 'all') {
       setCurrentIndex(0);
       const nextTrack = queue[0];
-      audioEngine.playTrack(nextTrack.audioUrl, nextTrack.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(nextTrack);
     }
   };
 
   const handleSeek = (newTime: number) => {
     audioEngine.seek(newTime);
     setCurrentTime(newTime);
+    if (scrobbleTrackerRef.current) {
+      scrobbleTrackerRef.current.lastTime = newTime;
+    }
   };
 
   const handleVolumeChange = (newVol: number) => {
@@ -292,14 +364,12 @@ export default function App() {
     const existingIdx = queue.findIndex((t) => t.id === track.id);
     if (existingIdx !== -1) {
       setCurrentIndex(existingIdx);
-      audioEngine.playTrack(track.audioUrl, track.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(track);
     } else {
       const newQueue = [...queue, track];
       setQueue(newQueue);
       setCurrentIndex(newQueue.length - 1);
-      audioEngine.playTrack(track.audioUrl, track.duration, 0);
-      setIsPlaying(true);
+      startPlayingTrack(track);
     }
   };
 
@@ -309,8 +379,7 @@ export default function App() {
     const listToPlay = shuffle ? [...sanitized].sort(() => Math.random() - 0.5) : [...sanitized];
     setQueue(listToPlay);
     setCurrentIndex(0);
-    audioEngine.playTrack(listToPlay[0].audioUrl, listToPlay[0].duration, 0);
-    setIsPlaying(true);
+    startPlayingTrack(listToPlay[0]);
   };
 
   const addTracksToQueue = (tracks: Track[]) => {
@@ -527,8 +596,7 @@ export default function App() {
           setCurrentIndex(idx);
           const t = queue[idx];
           if (t) {
-            audioEngine.playTrack(t.audioUrl, t.duration, 0);
-            setIsPlaying(true);
+            startPlayingTrack(t);
           }
         }}
         onRemoveTrack={(idx) => {
@@ -536,10 +604,10 @@ export default function App() {
           setQueue(nextQ);
           if (idx === currentIndex) {
             if (nextQ[idx]) {
-              audioEngine.playTrack(nextQ[idx].audioUrl, nextQ[idx].duration, 0);
+              startPlayingTrack(nextQ[idx]);
             } else if (nextQ.length > 0) {
               setCurrentIndex(0);
-              audioEngine.playTrack(nextQ[0].audioUrl, nextQ[0].duration, 0);
+              startPlayingTrack(nextQ[0]);
             } else {
               setCurrentIndex(-1);
               audioEngine.pause();

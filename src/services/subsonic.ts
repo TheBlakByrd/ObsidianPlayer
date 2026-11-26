@@ -163,6 +163,9 @@ class SubsonicService {
   private config: SubsonicServerConfig;
   private readonly STORAGE_KEY = 'obsidian_subsonic_config';
   private albumCoverCache = new Map<string, string>();
+  private artistAlbumCoverCache = new Map<string, string>();
+  private artistCoverFallbackCache = new Map<string, string | null>();
+  private artistCoverInflight = new Map<string, Promise<string | null>>();
 
   public getCoverArtForAlbum(albumId?: string, albumName?: string): string {
     if (albumId && this.albumCoverCache.has(albumId)) {
@@ -175,6 +178,37 @@ class SubsonicService {
       return this.buildUrl('getCoverArt', { id: albumId, size: 600 });
     }
     return '';
+  }
+
+  public getFallbackCoverForArtist(artistId?: string, artistName?: string): string {
+    if (artistId && this.artistAlbumCoverCache.has(artistId)) {
+      return this.artistAlbumCoverCache.get(artistId)!;
+    }
+    if (artistName && this.artistAlbumCoverCache.has(artistName.toLowerCase())) {
+      return this.artistAlbumCoverCache.get(artistName.toLowerCase())!;
+    }
+    return '';
+  }
+
+  private normalizeImageUrl(rawUrl?: string): string {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    // Filter out Last.fm's well-known blank star placeholder image
+    if (trimmed.includes('2a96cbd8b46e442fc41c2b86b821562f')) {
+      return '';
+    }
+    if (trimmed.startsWith('/')) {
+      const base = this.getNormalizedServerUrl();
+      return base ? `${base}${trimmed}` : '';
+    }
+    return trimmed;
+  }
+
+  private cleanBiography(rawBio?: string): string | undefined {
+    if (!rawBio || typeof rawBio !== 'string') return undefined;
+    const stripped = rawBio.replace(/<a\b[^>]*>.*?<\/a>/gi, '').replace(/<[^>]+>/g, '').trim();
+    return stripped || undefined;
   }
 
   constructor() {
@@ -199,6 +233,7 @@ class SubsonicService {
       useTokenAuth: true,
       clientName: 'ObsidianSubsonic',
       isConnected: false,
+      scrobbleEnabled: true,
     };
   }
 
@@ -215,6 +250,10 @@ class SubsonicService {
 
   public isConnectedToServer(): boolean {
     return !!this.config.isConnected && !!this.config.url;
+  }
+
+  public isScrobbleEnabled(): boolean {
+    return this.isConnectedToServer() && this.config.scrobbleEnabled !== false;
   }
 
   public setDemoMode() {
@@ -353,19 +392,41 @@ class SubsonicService {
       const data = await res.json();
       const subRes = data['subsonic-response'];
       if (subRes?.status === 'ok' && subRes.artists?.index) {
+        const indexGroups = Array.isArray(subRes.artists.index)
+          ? subRes.artists.index
+          : [subRes.artists.index];
+
         const parsedArtists: Artist[] = [];
-        for (const indexGroup of subRes.artists.index) {
-          if (Array.isArray(indexGroup.artist)) {
-            for (const a of indexGroup.artist) {
-              parsedArtists.push({
-                id: a.id,
-                name: a.name,
-                coverArt: a.coverArt ? this.buildUrl('getCoverArt', { id: a.coverArt, size: 500 }) : a.artistImageUrl || '/default_artist.jpg',
-                albumCount: a.albumCount || 1,
-                trackCount: (a.albumCount || 1) * 8,
-                genres: [],
-              });
-            }
+        for (const indexGroup of indexGroups) {
+          const groupArtists = indexGroup?.artist
+            ? Array.isArray(indexGroup.artist)
+              ? indexGroup.artist
+              : [indexGroup.artist]
+            : [];
+
+          for (const a of groupArtists) {
+            const subsonicCoverUrl = a.coverArt
+              ? this.buildUrl('getCoverArt', { id: a.coverArt, size: 500 })
+              : '';
+            const externalArtistImg = this.normalizeImageUrl(a.artistImageUrl);
+            const albumFallback = this.getFallbackCoverForArtist(a.id, a.name);
+
+            const primaryCover = subsonicCoverUrl || externalArtistImg || albumFallback;
+            const fallbackCover =
+              (subsonicCoverUrl && externalArtistImg && externalArtistImg !== subsonicCoverUrl
+                ? externalArtistImg
+                : '') ||
+              (albumFallback && albumFallback !== primaryCover ? albumFallback : '');
+
+            parsedArtists.push({
+              id: a.id,
+              name: a.name,
+              coverArt: primaryCover,
+              fallbackCoverArt: fallbackCover || undefined,
+              albumCount: a.albumCount || 1,
+              trackCount: (a.albumCount || 1) * 8,
+              genres: [],
+            });
           }
         }
         return parsedArtists;
@@ -377,6 +438,77 @@ class SubsonicService {
     return [...DEMO_ARTISTS];
   }
 
+  public async resolveArtistFallbackCover(artistId: string, artistName?: string): Promise<string | null> {
+    if (!this.isConnectedToServer() || !artistId || artistId.startsWith('art-')) {
+      return null;
+    }
+
+    const mapped = this.getFallbackCoverForArtist(artistId, artistName);
+    if (mapped) return mapped;
+
+    if (this.artistCoverFallbackCache.has(artistId)) {
+      return this.artistCoverFallbackCache.get(artistId) ?? null;
+    }
+
+    const existingPromise = this.artistCoverInflight.get(artistId);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const promise = (async (): Promise<string | null> => {
+      try {
+        // Check artist albums first via getArtist, and artist info via getArtistInfo2
+        const [artistRes, infoRes] = await Promise.allSettled([
+          fetch(this.buildUrl('getArtist', { id: artistId })).then((r) => r.json()),
+          fetch(this.buildUrl('getArtistInfo2', { id: artistId })).then((r) => r.json()),
+        ]);
+
+        if (infoRes.status === 'fulfilled') {
+          const info = infoRes.value?.['subsonic-response']?.artistInfo2;
+          const infoUrl = this.normalizeImageUrl(
+            info?.largeImageUrl || info?.mediumImageUrl || info?.smallImageUrl
+          );
+          if (infoUrl) {
+            this.artistCoverFallbackCache.set(artistId, infoUrl);
+            return infoUrl;
+          }
+        }
+
+        if (artistRes.status === 'fulfilled') {
+          const rawArtist = artistRes.value?.['subsonic-response']?.artist;
+          const rawAlbums = rawArtist?.album
+            ? Array.isArray(rawArtist.album)
+              ? rawArtist.album
+              : [rawArtist.album]
+            : [];
+          for (const alb of rawAlbums) {
+            const coverId = alb.coverArt || alb.id;
+            if (coverId) {
+              const albUrl = this.buildUrl('getCoverArt', { id: coverId, size: 500 });
+              this.artistAlbumCoverCache.set(artistId, albUrl);
+              if (artistName) {
+                this.artistAlbumCoverCache.set(artistName.toLowerCase(), albUrl);
+              }
+              this.artistCoverFallbackCache.set(artistId, albUrl);
+              return albUrl;
+            }
+          }
+        }
+      } catch {
+        // ignore network errors
+      }
+      this.artistCoverFallbackCache.set(artistId, null);
+      return null;
+    })();
+
+    this.artistCoverInflight.set(artistId, promise);
+    try {
+      return await promise;
+    } finally {
+      this.artistCoverInflight.delete(artistId);
+    }
+  }
+
   public async getArtist(artistId: string): Promise<Artist | null> {
     if (!this.isConnectedToServer() || artistId.startsWith('art-')) {
       const found = DEMO_ARTISTS.find(a => a.id === artistId);
@@ -384,31 +516,72 @@ class SubsonicService {
     }
 
     try {
-      const url = this.buildUrl('getArtist', { id: artistId });
-      const res = await fetch(url);
-      const data = await res.json();
-      const subRes = data['subsonic-response'];
+      const [artistJson, infoResult] = await Promise.all([
+        fetch(this.buildUrl('getArtist', { id: artistId })).then((r) => r.json()),
+        fetch(this.buildUrl('getArtistInfo2', { id: artistId }))
+          .then((r) => r.json())
+          .catch(() => null),
+      ]);
+
+      const subRes = artistJson['subsonic-response'];
+      const artistInfo2 = infoResult?.['subsonic-response']?.artistInfo2;
+
       if (subRes?.status === 'ok' && subRes.artist) {
         const rawArtist = subRes.artist;
-        const albums: Album[] = (rawArtist.album || []).map((alb: any) => ({
-          id: alb.id,
-          title: alb.title || alb.name,
-          artistId: rawArtist.id,
-          artist: rawArtist.name,
-          coverArt: alb.coverArt ? this.buildUrl('getCoverArt', { id: alb.coverArt, size: 500 }) : '',
-          songCount: alb.songCount || 0,
-          duration: alb.duration || 0,
-          year: alb.year || 2024,
-          genre: alb.genre || 'Music',
-        }));
+        const rawAlbums = rawArtist.album
+          ? Array.isArray(rawArtist.album)
+            ? rawArtist.album
+            : [rawArtist.album]
+          : [];
+
+        const albums: Album[] = rawAlbums.map((alb: any) => {
+          const coverId = alb.coverArt || alb.id;
+          const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
+          if (coverUrl) {
+            this.albumCoverCache.set(alb.id, coverUrl);
+          }
+          return {
+            id: alb.id,
+            title: alb.title || alb.name,
+            artistId: rawArtist.id,
+            artist: rawArtist.name,
+            coverArt: coverUrl,
+            songCount: alb.songCount || 0,
+            duration: alb.duration || 0,
+            year: alb.year || 2024,
+            genre: alb.genre || 'Music',
+          };
+        });
+
+        const firstAlbumCover = albums.find((a) => a.coverArt)?.coverArt || '';
+        if (firstAlbumCover) {
+          this.artistAlbumCoverCache.set(rawArtist.id, firstAlbumCover);
+          if (rawArtist.name) {
+            this.artistAlbumCoverCache.set(rawArtist.name.toLowerCase(), firstAlbumCover);
+          }
+        }
+
+        const subsonicArtistCover = rawArtist.coverArt
+          ? this.buildUrl('getCoverArt', { id: rawArtist.coverArt, size: 600 })
+          : '';
+        const infoCover = this.normalizeImageUrl(
+          artistInfo2?.largeImageUrl || artistInfo2?.mediumImageUrl || rawArtist.artistImageUrl
+        );
+
+        const primaryCover = subsonicArtistCover || infoCover || firstAlbumCover;
+        const fallbackCover =
+          (infoCover && infoCover !== primaryCover ? infoCover : '') ||
+          (firstAlbumCover && firstAlbumCover !== primaryCover ? firstAlbumCover : '');
 
         return {
           id: rawArtist.id,
           name: rawArtist.name,
-          coverArt: rawArtist.coverArt ? this.buildUrl('getCoverArt', { id: rawArtist.coverArt, size: 600 }) : '',
+          coverArt: primaryCover,
+          fallbackCoverArt: fallbackCover || undefined,
           albumCount: rawArtist.albumCount || albums.length,
           trackCount: albums.reduce((acc, a) => acc + (a.songCount || 0), 0),
           genres: [],
+          bio: this.cleanBiography(artistInfo2?.biography),
           albums,
         };
       }
@@ -538,35 +711,67 @@ class SubsonicService {
     }
 
     try {
-      const extraParams: Record<string, string | number> = { type: 'alphabeticalByName', size: 100 };
-      if (musicFolderId && musicFolderId !== 'all') {
-        extraParams.musicFolderId = musicFolderId;
-      }
-      const url = this.buildUrl('getAlbumList2', extraParams);
-      const res = await fetch(url);
-      const data = await res.json();
-      const subRes = data['subsonic-response'];
-      if (subRes?.status === 'ok' && subRes.albumList2?.album) {
-        const list = Array.isArray(subRes.albumList2.album) ? subRes.albumList2.album : [subRes.albumList2.album];
-        return list.map((a: any) => {
-          const coverId = a.coverArt || a.id;
-          const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
-          if (coverUrl) {
-            this.albumCoverCache.set(a.id, coverUrl);
-            if (a.title || a.name) this.albumCoverCache.set((a.title || a.name).toLowerCase(), coverUrl);
+      const allAlbums: Album[] = [];
+      const pageSize = 500;
+      const maxPages = 5;
+
+      for (let page = 0; page < maxPages; page++) {
+        const extraParams: Record<string, string | number> = {
+          type: 'alphabeticalByName',
+          size: pageSize,
+          offset: page * pageSize,
+        };
+        if (musicFolderId && musicFolderId !== 'all') {
+          extraParams.musicFolderId = musicFolderId;
+        }
+        const url = this.buildUrl('getAlbumList2', extraParams);
+        const res = await fetch(url);
+        const data = await res.json();
+        const subRes = data['subsonic-response'];
+
+        if (subRes?.status === 'ok' && subRes.albumList2?.album) {
+          const list = Array.isArray(subRes.albumList2.album)
+            ? subRes.albumList2.album
+            : [subRes.albumList2.album];
+
+          for (const a of list) {
+            const coverId = a.coverArt || a.id;
+            const coverUrl = coverId ? this.buildUrl('getCoverArt', { id: coverId, size: 500 }) : '';
+            if (coverUrl) {
+              this.albumCoverCache.set(a.id, coverUrl);
+              if (a.title || a.name) {
+                this.albumCoverCache.set((a.title || a.name).toLowerCase(), coverUrl);
+              }
+              if (a.artistId && !this.artistAlbumCoverCache.has(a.artistId)) {
+                this.artistAlbumCoverCache.set(a.artistId, coverUrl);
+              }
+              if (a.artist && !this.artistAlbumCoverCache.has(String(a.artist).toLowerCase())) {
+                this.artistAlbumCoverCache.set(String(a.artist).toLowerCase(), coverUrl);
+              }
+            }
+            allAlbums.push({
+              id: a.id,
+              title: a.title || a.name,
+              artistId: a.artistId,
+              artist: a.artist,
+              coverArt: coverUrl,
+              songCount: a.songCount || 0,
+              duration: a.duration || 0,
+              year: a.year || 2024,
+              genre: a.genre || 'Music',
+            });
           }
-          return {
-            id: a.id,
-            title: a.title || a.name,
-            artistId: a.artistId,
-            artist: a.artist,
-            coverArt: coverUrl,
-            songCount: a.songCount || 0,
-            duration: a.duration || 0,
-            year: a.year || 2024,
-            genre: a.genre || 'Music',
-          };
-        });
+
+          if (list.length < pageSize) {
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+
+      if (allAlbums.length > 0) {
+        return allAlbums;
       }
     } catch (err) {
       console.warn('Failed to get albums:', err);
@@ -632,6 +837,30 @@ class SubsonicService {
     }
 
     return [...DEMO_TRACKS];
+  }
+
+  public async scrobble(trackId: string, submission: boolean, timeMs?: number): Promise<boolean> {
+    if (!this.isScrobbleEnabled() || !trackId || trackId.startsWith('t-')) {
+      return false;
+    }
+
+    try {
+      const extraParams: Record<string, string | number> = {
+        id: trackId,
+        submission: submission ? 'true' : 'false',
+      };
+      if (timeMs && timeMs > 0) {
+        extraParams.time = Math.floor(timeMs);
+      }
+      const url = this.buildUrl('scrobble', extraParams);
+      const res = await fetch(url);
+      if (!res.ok) return false;
+      const data = await res.json();
+      return data?.['subsonic-response']?.status === 'ok';
+    } catch (err) {
+      console.warn('Failed to scrobble track:', err);
+      return false;
+    }
   }
 
   public getNormalizedServerUrl(): string {

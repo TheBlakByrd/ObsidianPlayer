@@ -2,6 +2,8 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Search, Play, Server, Layers, Disc3, Folder, ChevronDown, Check, Shuffle, Music2 } from 'lucide-react';
 import { Artist, Genre, Track, MusicFolder } from '../types/music';
 import { AlphabetSidebar } from './AlphabetSidebar';
+import { ArtworkImage } from './ArtworkImage';
+import { subsonicService } from '../services/subsonic';
 
 export type LibraryTab = 'artists' | 'genres' | 'songs';
 
@@ -420,10 +422,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           >
                             {/* Artist Avatar / Artwork */}
                             <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800/80 mb-3 shadow-md group-hover:border-neutral-700 transition-all duration-300">
-                              <img
+                              <ArtworkImage
                                 src={artist.coverArt}
+                                fallbackSrc={
+                                  artist.fallbackCoverArt ||
+                                  subsonicService.getFallbackCoverForArtist(artist.id, artist.name)
+                                }
+                                resolveFallback={() =>
+                                  subsonicService.resolveArtistFallbackCover(artist.id, artist.name)
+                                }
                                 alt={artist.name}
-                                referrerPolicy="no-referrer"
+                                variant="artist"
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                               />
 
@@ -591,10 +600,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <div className="flex items-center gap-3.5 min-w-0 pr-4">
                               {/* Artwork Thumbnail */}
                               <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-neutral-900 border border-neutral-800 shrink-0">
-                                <img
-                                  src={track.coverArt || '/default_album.jpg'}
+                                <ArtworkImage
+                                  src={track.coverArt}
+                                  fallbackSrc={subsonicService.getCoverArtForAlbum(track.albumId, track.album)}
                                   alt={track.title}
-                                  referrerPolicy="no-referrer"
+                                  variant="album"
                                   className="w-full h-full object-cover"
                                 />
                                 <div

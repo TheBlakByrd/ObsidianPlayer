@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Album, Track, AlbumShare } from '../types/music';
 import { subsonicService } from '../services/subsonic';
+import { ArtworkImage } from './ArtworkImage';
 
 interface AlbumProfileViewProps {
   album: Album;
@@ -166,10 +167,10 @@ export const AlbumProfileView: React.FC<AlbumProfileViewProps> = ({
       {/* Album Header */}
       <div className="px-6 sm:px-10 py-8 flex flex-col md:flex-row items-start md:items-end gap-6 max-w-7xl mx-auto w-full">
         <div className="w-44 h-44 sm:w-56 sm:h-56 rounded-2xl overflow-hidden bg-neutral-900 border border-neutral-800 shadow-2xl shrink-0 ring-1 ring-white/10">
-          <img
+          <ArtworkImage
             src={album.coverArt}
             alt={album.title}
-            referrerPolicy="no-referrer"
+            variant="album"
             className="w-full h-full object-cover"
           />
         </div>
@@ -322,12 +323,14 @@ export const AlbumProfileView: React.FC<AlbumProfileViewProps> = ({
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-4 border-b border-neutral-900">
               <div className="flex items-center gap-3 min-w-0">
-                <img
-                  src={album.coverArt}
-                  alt={album.title}
-                  referrerPolicy="no-referrer"
-                  className="w-11 h-11 rounded-lg object-cover border border-neutral-800 shrink-0"
-                />
+                <div className="w-11 h-11 rounded-lg overflow-hidden border border-neutral-800 shrink-0 bg-neutral-900">
+                  <ArtworkImage
+                    src={album.coverArt}
+                    alt={album.title}
+                    variant="album"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
                 <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-white truncate">
                     Share "{album.title}"
