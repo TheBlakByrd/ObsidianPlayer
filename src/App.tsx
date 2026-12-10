@@ -77,6 +77,7 @@ export default function App() {
     startedAtMs: number;
     lastTime: number;
     lastWallMs: number;
+    lastNowPlayingAtMs: number;
     accumulatedSec: number;
     isPaused: boolean;
     scrobbled: boolean;
@@ -89,12 +90,13 @@ export default function App() {
       startedAtMs: now,
       lastTime: 0,
       lastWallMs: now,
+      lastNowPlayingAtMs: now,
       accumulatedSec: 0,
       isPaused: false,
       scrobbled: false,
     };
     // Send Subsonic "Now Playing" notification (submission=false)
-    subsonicService.scrobble(track.id, false, now);
+    subsonicService.scrobble(track.id, false);
   }, []);
 
   const startPlayingTrack = useCallback(
@@ -228,7 +230,7 @@ export default function App() {
       }
 
       const threshold = Math.min(effectiveDur * 0.5, 240);
-      if (effectiveDur >= 30 && tracker.accumulatedSec >= threshold) {
+      if (effectiveDur > 0 && tracker.accumulatedSec >= threshold && (effectiveDur >= 30 || tracker.accumulatedSec >= Math.min(effectiveDur * 0.5, 10))) {
         tracker.scrobbled = true;
         subsonicService.scrobble(tracker.trackId, true, tracker.startedAtMs);
       }
@@ -287,6 +289,12 @@ export default function App() {
           tracker.lastTime = time;
           tracker.lastWallMs = nowMs;
 
+          // Keep Navidrome / ListenBrainz "Listening Now" alive with a 30s Now Playing heartbeat
+          if (!tracker.isPaused && nowMs - tracker.lastNowPlayingAtMs >= 30000) {
+            tracker.lastNowPlayingAtMs = nowMs;
+            subsonicService.scrobble(tracker.trackId, false);
+          }
+
           // Standard ListenBrainz / Last.fm rule: scrobble after 50% of duration or 4 minutes (240s)
           const effectiveDur = dur > 0 ? dur : currentTrack.duration;
           if (!tracker.scrobbled && effectiveDur >= 30) {
@@ -308,9 +316,18 @@ export default function App() {
       },
       (playing) => {
         setIsPlaying(playing);
-        if (scrobbleTrackerRef.current) {
-          scrobbleTrackerRef.current.isPaused = !playing;
-          scrobbleTrackerRef.current.lastWallMs = Date.now();
+        const tracker = scrobbleTrackerRef.current;
+        if (tracker) {
+          const nowMs = Date.now();
+          const wasPaused = tracker.isPaused;
+          tracker.isPaused = !playing;
+          tracker.lastWallMs = nowMs;
+
+          // Refresh Now Playing when audio starts or resumes from pause
+          if (playing && (wasPaused || nowMs - tracker.lastNowPlayingAtMs >= 3000)) {
+            tracker.lastNowPlayingAtMs = nowMs;
+            subsonicService.scrobble(tracker.trackId, false);
+          }
         }
       }
     );

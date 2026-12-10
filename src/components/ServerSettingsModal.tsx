@@ -22,7 +22,8 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
   const [useTokenAuth, setUseTokenAuth] = useState(currentConfig.useTokenAuth ?? true);
   const [scrobbleEnabled, setScrobbleEnabled] = useState(currentConfig.scrobbleEnabled ?? true);
   const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; version?: string; error?: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ success: boolean; version?: string; error?: string; nowPlayingNote?: string } | null>(null);
+  const lastScrobble = subsonicService.getLastScrobbleStatus();
 
   useEffect(() => {
     if (isOpen) {
@@ -50,8 +51,17 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
     setTestResult(null);
 
     const result = await subsonicService.testConnection(trimmedUrl, trimmedUser, password, useTokenAuth);
+    let nowPlayingNote: string | undefined;
+    if (result.success && subsonicService.isConnectedToServer()) {
+      const np = await subsonicService.getNowPlayingCount();
+      if (np.ok) {
+        nowPlayingNote = np.count > 0
+          ? `Navidrome Now Playing active: ${np.titles[0]}`
+          : 'Navidrome Now Playing endpoint reachable (no track currently active).';
+      }
+    }
     setIsTesting(false);
-    setTestResult(result);
+    setTestResult({ ...result, nowPlayingNote });
   };
 
   const handleSave = async () => {
@@ -181,9 +191,15 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
                   Scrobble playback to Navidrome (ListenBrainz / Last.fm)
                 </span>
               </label>
-              <p className="text-[11px] text-neutral-500 pl-6">
-                Sends Now Playing and completed listens (after 50% or 4 min) to Navidrome to forward to ListenBrainz.
+              <p className="text-[11px] text-neutral-500 pl-6 leading-relaxed">
+                Sends Now Playing heartbeats and completed listens to Navidrome. Make sure{' '}
+                <span className="text-neutral-300">ObsidianSubsonic</span> has scrobbling enabled under Navidrome → Players, and your ListenBrainz token is saved in Navidrome Personal Settings.
               </p>
+              {lastScrobble && !lastScrobble.ok && lastScrobble.error && (
+                <p className="text-[11px] text-amber-400 pl-6">
+                  Last scrobble error: {lastScrobble.error}
+                </p>
+              )}
             </div>
           </div>
 
@@ -210,6 +226,11 @@ export const ServerSettingsModal: React.FC<ServerSettingsModalProps> = ({
                     ? `Subsonic API ${testResult.version || '1.16'} verified.`
                     : testResult.error}
                 </div>
+                {testResult.nowPlayingNote && (
+                  <div className="text-[11px] text-emerald-300/80 pt-0.5">
+                    {testResult.nowPlayingNote}
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -182,6 +182,13 @@ class SubsonicService {
   private artistCoverFallbackCache = new Map<string, string | null>();
   private artistCoverInflight = new Map<string, Promise<string | null>>();
   private coverUrlCache = new Map<string, string>();
+  private lastScrobbleStatus: {
+    type: 'nowPlaying' | 'submission';
+    trackId: string;
+    ok: boolean;
+    timestamp: number;
+    error?: string;
+  } | null = null;
 
   constructor() {
     this.config = this.loadConfig();
@@ -900,27 +907,107 @@ class SubsonicService {
     return [];
   }
 
+  public getLastScrobbleStatus() {
+    return this.lastScrobbleStatus;
+  }
+
   public async scrobble(trackId: string, submission: boolean, timeMs?: number): Promise<boolean> {
     if (!this.isScrobbleEnabled() || !trackId) {
       return false;
     }
+
+    const type: 'nowPlaying' | 'submission' = submission ? 'submission' : 'nowPlaying';
 
     try {
       const extraParams: Record<string, string | number> = {
         id: trackId,
         submission: submission ? 'true' : 'false',
       };
-      if (timeMs && timeMs > 0) {
+      // Per Subsonic/OpenSubsonic API spec, `time` applies to completed scrobble submissions
+      if (submission && timeMs && timeMs > 0) {
         extraParams.time = Math.floor(timeMs);
       }
       const url = this.buildUrl('scrobble', extraParams);
-      const res = await fetch(url);
-      if (!res.ok) return false;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) {
+        this.lastScrobbleStatus = {
+          type,
+          trackId,
+          ok: false,
+          timestamp: Date.now(),
+          error: `HTTP ${res.status}: ${res.statusText}`,
+        };
+        console.warn('Scrobble request failed:', this.lastScrobbleStatus.error);
+        return false;
+      }
       const data = await res.json();
-      return data?.['subsonic-response']?.status === 'ok';
+      const subRes = data?.['subsonic-response'];
+      if (subRes?.status === 'ok') {
+        this.lastScrobbleStatus = {
+          type,
+          trackId,
+          ok: true,
+          timestamp: Date.now(),
+        };
+        return true;
+      } else {
+        const errMsg = subRes?.error?.message || 'Navidrome rejected scrobble request.';
+        this.lastScrobbleStatus = {
+          type,
+          trackId,
+          ok: false,
+          timestamp: Date.now(),
+          error: errMsg,
+        };
+        console.warn('Navidrome scrobble failed:', errMsg);
+        return false;
+      }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error sending scrobble.';
+      this.lastScrobbleStatus = {
+        type,
+        trackId,
+        ok: false,
+        timestamp: Date.now(),
+        error: msg,
+      };
       console.warn('Failed to scrobble track:', err);
       return false;
+    }
+  }
+
+  public async getNowPlayingCount(): Promise<{ ok: boolean; count: number; titles: string[]; error?: string }> {
+    if (!this.isConnectedToServer()) {
+      return { ok: false, count: 0, titles: [], error: 'Not connected to Navidrome server.' };
+    }
+
+    try {
+      const url = this.buildUrl('getNowPlaying');
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) {
+        return { ok: false, count: 0, titles: [], error: `HTTP ${res.status}: ${res.statusText}` };
+      }
+      const data = await res.json();
+      const subRes = data?.['subsonic-response'];
+      if (subRes?.status !== 'ok') {
+        return {
+          ok: false,
+          count: 0,
+          titles: [],
+          error: subRes?.error?.message || 'Unable to query Navidrome Now Playing.',
+        };
+      }
+      const rawEntries = subRes.nowPlaying?.entry;
+      const entries = rawEntries ? (Array.isArray(rawEntries) ? rawEntries : [rawEntries]) : [];
+      const titles = entries.map((e: any) => `${e.artist || 'Unknown'} — ${e.title || 'Unknown'}`);
+      return { ok: true, count: entries.length, titles };
+    } catch (err) {
+      return {
+        ok: false,
+        count: 0,
+        titles: [],
+        error: err instanceof Error ? err.message : 'Network error checking Now Playing.',
+      };
     }
   }
 
