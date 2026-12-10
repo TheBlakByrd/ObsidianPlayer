@@ -205,17 +205,9 @@ class SubsonicService {
     return url;
   }
 
-  public getStreamUrl(trackId?: string, forceTranscodeMp3 = false): string {
+  public getStreamUrl(trackId?: string): string {
     if (!trackId || !this.isConnectedToServer()) return '';
-    const useMp3 = forceTranscodeMp3 || this.config.streamFormat === 'mp3';
-    if (useMp3) {
-      return this.buildUrl('stream', { id: trackId, format: 'mp3', maxBitRate: 320 }, false);
-    }
     return this.buildUrl('stream', { id: trackId }, false);
-  }
-
-  public getTranscodedStreamUrl(trackId?: string): string {
-    return this.getStreamUrl(trackId, true);
   }
 
   public getCoverArtForAlbum(albumId?: string, albumName?: string): string {
@@ -319,6 +311,15 @@ class SubsonicService {
     this.saveConfig({ isConnected: false });
   }
 
+  private generateSalt(length = 10): string {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    let salt = '';
+    for (let i = 0; i < length; i++) {
+      salt += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return salt;
+  }
+
   private generateAuthParams(includeFormat = true): Record<string, string> {
     const params: Record<string, string> = {
       u: (this.config.username || '').trim(),
@@ -331,7 +332,7 @@ class SubsonicService {
     }
 
     if (this.config.useTokenAuth && this.config.password) {
-      const salt = Math.random().toString(36).substring(2, 10);
+      const salt = this.generateSalt(10);
       const token = md5(this.config.password + salt);
       params.t = token;
       params.s = salt;
@@ -394,7 +395,7 @@ class SubsonicService {
       };
 
       if (useTokenAuth && password) {
-        const salt = Math.random().toString(36).substring(2, 10);
+        const salt = this.generateSalt(10);
         params.t = md5(password + salt);
         params.s = salt;
       } else if (password) {

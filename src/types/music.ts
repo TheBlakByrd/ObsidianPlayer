@@ -61,7 +61,6 @@ export interface SubsonicServerConfig {
   serverVersion?: string;
   serverName?: string;
   scrobbleEnabled?: boolean;
-  streamFormat?: 'raw' | 'mp3';
 }
 
 export interface MusicFolder {

@@ -76,7 +76,9 @@ export default function App() {
     trackId: string;
     startedAtMs: number;
     lastTime: number;
+    lastWallMs: number;
     accumulatedSec: number;
+    isPaused: boolean;
     scrobbled: boolean;
   } | null>(null);
 
@@ -86,7 +88,9 @@ export default function App() {
       trackId: track.id,
       startedAtMs: now,
       lastTime: 0,
+      lastWallMs: now,
       accumulatedSec: 0,
+      isPaused: false,
       scrobbled: false,
     };
     // Send Subsonic "Now Playing" notification (submission=false)
@@ -98,8 +102,7 @@ export default function App() {
       setPlaybackError(null);
       beginScrobbleSession(track);
       const streamUrl = subsonicService.getStreamUrl(track.id) || track.audioUrl;
-      const fallbackUrl = subsonicService.getTranscodedStreamUrl(track.id);
-      audioEngine.playTrack(streamUrl, track.duration, 0, fallbackUrl);
+      audioEngine.playTrack(streamUrl, track.duration, 0);
       setIsPlaying(true);
     },
     [beginScrobbleSession]
@@ -213,11 +216,19 @@ export default function App() {
 
   // Audio Engine Callbacks
   const handleTrackEnded = useCallback(() => {
-    // Submit final scrobble if track finished naturally and hadn't scrobbled yet (e.g. short tracks)
+    // Reconcile any final unrecorded playback delta (e.g. background tab throttling) and submit scrobble
     const tracker = scrobbleTrackerRef.current;
     if (tracker && !tracker.scrobbled && currentTrack && tracker.trackId === currentTrack.id) {
-      const effectiveDur = currentTrack.duration || 0;
-      if (tracker.accumulatedSec >= Math.min(effectiveDur * 0.5, 10)) {
+      const effectiveDur = duration > 0 ? duration : currentTrack.duration || 0;
+      const nowMs = Date.now();
+      const wallElapsedSec = tracker.isPaused ? 0 : Math.max(0, (nowMs - tracker.lastWallMs) / 1000);
+      const remainingToEnd = Math.max(0, effectiveDur - tracker.lastTime);
+      if (remainingToEnd > 0 && remainingToEnd <= wallElapsedSec + 2.5) {
+        tracker.accumulatedSec += remainingToEnd;
+      }
+
+      const threshold = Math.min(effectiveDur * 0.5, 240);
+      if (effectiveDur >= 30 && tracker.accumulatedSec >= threshold) {
         tracker.scrobbled = true;
         subsonicService.scrobble(tracker.trackId, true, tracker.startedAtMs);
       }
@@ -254,7 +265,7 @@ export default function App() {
     } else {
       setIsPlaying(false);
     }
-  }, [queue, currentIndex, repeatMode, isShuffle, currentTrack, startPlayingTrack]);
+  }, [queue, currentIndex, repeatMode, isShuffle, currentTrack, duration, startPlayingTrack]);
 
   useEffect(() => {
     audioEngine.setCallbacks(
@@ -264,11 +275,17 @@ export default function App() {
 
         const tracker = scrobbleTrackerRef.current;
         if (tracker && currentTrack && tracker.trackId === currentTrack.id) {
-          const delta = time - tracker.lastTime;
-          if (delta > 0 && delta < 3) {
-            tracker.accumulatedSec += delta;
+          const nowMs = Date.now();
+          const wallDeltaSec = tracker.isPaused ? 0 : Math.max(0, (nowMs - tracker.lastWallMs) / 1000);
+          const audioDelta = time - tracker.lastTime;
+
+          // Count elapsed audio time even when background tabs throttle timeupdate (>3s),
+          // while still rejecting manual forward seeks that exceed real elapsed wall time.
+          if (audioDelta > 0 && audioDelta <= Math.max(3, wallDeltaSec + 2)) {
+            tracker.accumulatedSec += audioDelta;
           }
           tracker.lastTime = time;
+          tracker.lastWallMs = nowMs;
 
           // Standard ListenBrainz / Last.fm rule: scrobble after 50% of duration or 4 minutes (240s)
           const effectiveDur = dur > 0 ? dur : currentTrack.duration;
@@ -287,9 +304,14 @@ export default function App() {
       (errorMsg) => {
         setPlaybackError(errorMsg);
         setIsPlaying(false);
+        scrobbleTrackerRef.current = null;
       },
       (playing) => {
         setIsPlaying(playing);
+        if (scrobbleTrackerRef.current) {
+          scrobbleTrackerRef.current.isPaused = !playing;
+          scrobbleTrackerRef.current.lastWallMs = Date.now();
+        }
       }
     );
   }, [handleTrackEnded, currentTrack]);
@@ -312,6 +334,7 @@ export default function App() {
       setCurrentTime(0);
       if (scrobbleTrackerRef.current) {
         scrobbleTrackerRef.current.lastTime = 0;
+        scrobbleTrackerRef.current.lastWallMs = Date.now();
       }
       return;
     }
@@ -365,6 +388,7 @@ export default function App() {
     setCurrentTime(newTime);
     if (scrobbleTrackerRef.current) {
       scrobbleTrackerRef.current.lastTime = newTime;
+      scrobbleTrackerRef.current.lastWallMs = Date.now();
     }
   };
 

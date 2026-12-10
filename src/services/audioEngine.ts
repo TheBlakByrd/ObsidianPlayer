@@ -6,9 +6,13 @@ class AudioEngine {
   private isMuted = false;
   private trackDuration = 180;
 
-  private activeFallbackUrl: string | null = null;
-  private triedFallback = false;
   private pendingSeekAt = 0;
+  private playSessionId = 0;
+  private activeUrl = '';
+  private activeBlobUrl: string | null = null;
+  private triedNoCorsRetry = false;
+  private triedBlobRecovery = false;
+  private isRecovering = false;
 
   private onTimeUpdateCallback: ((time: number, duration: number) => void) | null = null;
   private onEndedCallback: (() => void) | null = null;
@@ -19,6 +23,7 @@ class AudioEngine {
     if (typeof window !== 'undefined') {
       this.audioEl = new Audio();
       this.audioEl.preload = 'auto';
+      this.audioEl.crossOrigin = 'anonymous';
 
       this.audioEl.addEventListener('loadedmetadata', () => {
         if (this.audioEl && this.pendingSeekAt > 0) {
@@ -57,28 +62,28 @@ class AudioEngine {
       });
 
       this.audioEl.addEventListener('error', () => {
-        if (!this.audioEl || !this.audioEl.getAttribute('src')) return;
+        const currentSrc = this.audioEl?.getAttribute('src') || '';
+        if (!currentSrc || this.isRecovering) return;
 
-        const mediaError = this.audioEl.error;
-        const code = mediaError?.code;
-
-        // If raw stream codec isn't supported or failed to decode, auto-fallback to MP3 transcoding
-        if (
-          this.activeFallbackUrl &&
-          !this.triedFallback &&
-          (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ||
-            code === MediaError.MEDIA_ERR_DECODE ||
-            code === undefined)
-        ) {
-          this.tryFallbackStream();
-          return;
-        }
-
-        const msg = this.describeMediaError(mediaError);
-        console.warn('Audio stream error:', msg, mediaError);
-        this.onPlayStateChangeCallback?.(false);
-        this.onErrorCallback?.(msg);
+        const mediaError = this.audioEl?.error || null;
+        this.handleStreamFailure(this.activeUrl || currentSrc, this.playSessionId, this.describeMediaError(mediaError));
       });
+    }
+  }
+
+  private revokeBlobUrl() {
+    if (this.activeBlobUrl) {
+      URL.revokeObjectURL(this.activeBlobUrl);
+      this.activeBlobUrl = null;
+    }
+  }
+
+  private maskUrlForLog(rawUrl: string): string {
+    try {
+      const u = new URL(rawUrl);
+      return `${u.origin}${u.pathname}?id=${u.searchParams.get('id') || ''}`;
+    } catch {
+      return rawUrl.slice(0, 60);
     }
   }
 
@@ -102,26 +107,174 @@ class AudioEngine {
       case MediaError.MEDIA_ERR_NETWORK:
         return 'Network error while streaming audio from Navidrome.';
       case MediaError.MEDIA_ERR_DECODE:
-        return 'Audio decoding failed for this file format.';
+        return 'Audio decoding failed for this file.';
       case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
-        return 'Audio stream could not be loaded or format is not supported by your browser.';
+        return 'Failed to load because no supported source was found.';
       default:
         return mediaError.message || 'Unable to stream audio track from server.';
     }
   }
 
-  private tryFallbackStream() {
-    if (!this.audioEl || !this.activeFallbackUrl || this.triedFallback) return;
-    this.triedFallback = true;
-    const fallback = this.activeFallbackUrl;
-    this.audioEl.src = fallback;
-    this.audioEl.load();
-    this.audioEl.play().catch((err) => {
-      const msg = err instanceof Error ? err.message : 'Playback failed.';
-      console.warn('Audio transcode fallback failed:', msg);
+  private handleStreamFailure(url: string, sessionId: number, fallbackMessage: string) {
+    if (!this.audioEl || sessionId !== this.playSessionId || this.isRecovering) return;
+
+    // Step 1: If crossOrigin='anonymous' failed, retry direct audio without crossOrigin attribute
+    if (!this.triedNoCorsRetry && url.startsWith('http')) {
+      this.triedNoCorsRetry = true;
+      this.audioEl.removeAttribute('crossorigin');
+      this.audioEl.src = url;
+      this.audioEl.volume = this.isMuted ? 0 : this.volume;
+      this.audioEl.play().catch((err) => {
+        if (sessionId !== this.playSessionId) return;
+        const errName = err instanceof Error ? err.name : '';
+        if (errName === 'AbortError') return;
+        this.recoverOrDiagnose(url, sessionId, err instanceof Error ? err.message : fallbackMessage);
+      });
+      return;
+    }
+
+    // Step 2: Diagnose via fetch() and attempt Blob playback if server serves valid audio
+    if (!this.triedBlobRecovery && url.startsWith('http')) {
+      this.recoverOrDiagnose(url, sessionId, fallbackMessage);
+      return;
+    }
+
+    this.onPlayStateChangeCallback?.(false);
+    this.onErrorCallback?.(`${fallbackMessage} (${this.maskUrlForLog(url)})`);
+  }
+
+  private async recoverOrDiagnose(url: string, sessionId: number, fallbackMessage: string) {
+    if (!this.audioEl || this.triedBlobRecovery || !url.startsWith('http')) {
       this.onPlayStateChangeCallback?.(false);
-      this.onErrorCallback?.(msg);
-    });
+      this.onErrorCallback?.(`${fallbackMessage} (${this.maskUrlForLog(url)})`);
+      return;
+    }
+
+    this.triedBlobRecovery = true;
+    this.isRecovering = true;
+
+    try {
+      const res = await fetch(url);
+      if (sessionId !== this.playSessionId) return;
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (!res.ok) {
+        this.isRecovering = false;
+        this.onPlayStateChangeCallback?.(false);
+        this.onErrorCallback?.(
+          `Navidrome stream returned HTTP ${res.status} (${res.statusText || 'Error'}) at ${this.maskUrlForLog(url)}`
+        );
+        return;
+      }
+
+      if (contentType.includes('json')) {
+        try {
+          const json = await res.json();
+          const subErr = json?.['subsonic-response']?.error?.message;
+          this.isRecovering = false;
+          this.onPlayStateChangeCallback?.(false);
+          this.onErrorCallback?.(subErr ? `Navidrome error: ${subErr}` : fallbackMessage);
+          return;
+        } catch {
+          // fall through
+        }
+      }
+
+      if (contentType.includes('xml') || contentType.includes('text/plain')) {
+        try {
+          const text = await res.text();
+          const match = text.match(/message="([^"]+)"/);
+          this.isRecovering = false;
+          this.onPlayStateChangeCallback?.(false);
+          this.onErrorCallback?.(match ? `Navidrome error: ${match[1]}` : fallbackMessage);
+          return;
+        } catch {
+          // fall through
+        }
+      }
+
+      if (contentType.includes('html')) {
+        this.isRecovering = false;
+        this.onPlayStateChangeCallback?.(false);
+        this.onErrorCallback?.(
+          'Server returned an HTML page instead of audio (check your Server URL or reverse proxy login).'
+        );
+        return;
+      }
+
+      const blob = await res.blob();
+      if (sessionId !== this.playSessionId) return;
+
+      if (blob.size === 0) {
+        this.isRecovering = false;
+        this.onPlayStateChangeCallback?.(false);
+        this.onErrorCallback?.(`Navidrome returned an empty audio response (${this.maskUrlForLog(url)}).`);
+        return;
+      }
+
+      // Check leading bytes in case server mislabeled JSON/XML/HTML as octet-stream
+      const headText = await blob.slice(0, 200).text();
+      const trimmedHead = headText.trim();
+      if (trimmedHead.startsWith('{') && trimmedHead.includes('subsonic-response')) {
+        try {
+          const fullJson = JSON.parse(await blob.text());
+          const subErr = fullJson?.['subsonic-response']?.error?.message;
+          this.isRecovering = false;
+          this.onPlayStateChangeCallback?.(false);
+          this.onErrorCallback?.(subErr ? `Navidrome error: ${subErr}` : fallbackMessage);
+          return;
+        } catch {
+          // ignore
+        }
+      } else if (trimmedHead.startsWith('<subsonic-response')) {
+        const match = trimmedHead.match(/message="([^"]+)"/);
+        this.isRecovering = false;
+        this.onPlayStateChangeCallback?.(false);
+        this.onErrorCallback?.(match ? `Navidrome error: ${match[1]}` : fallbackMessage);
+        return;
+      } else if (trimmedHead.toLowerCase().startsWith('<!doctype html') || trimmedHead.toLowerCase().startsWith('<html')) {
+        this.isRecovering = false;
+        this.onPlayStateChangeCallback?.(false);
+        this.onErrorCallback?.('Server returned an HTML page instead of audio.');
+        return;
+      }
+
+      this.revokeBlobUrl();
+      const blobUrl = URL.createObjectURL(blob);
+      this.activeBlobUrl = blobUrl;
+
+      this.isRecovering = false;
+      this.audioEl.removeAttribute('crossorigin');
+      this.audioEl.src = blobUrl;
+      this.audioEl.volume = this.isMuted ? 0 : this.volume;
+      await this.audioEl.play().catch((playErr) => {
+        if (sessionId !== this.playSessionId) return;
+        const msg = playErr instanceof Error ? playErr.message : fallbackMessage;
+        this.onPlayStateChangeCallback?.(false);
+        this.onErrorCallback?.(
+          `${msg} [HTTP ${res.status}, type: ${contentType || blob.type || 'unknown'}, size: ${blob.size}B]`
+        );
+      });
+    } catch (err) {
+      if (sessionId !== this.playSessionId) return;
+      this.isRecovering = false;
+      this.onPlayStateChangeCallback?.(false);
+
+      if (
+        typeof window !== 'undefined' &&
+        window.location.protocol === 'https:' &&
+        url.startsWith('http://')
+      ) {
+        this.onErrorCallback?.(
+          'Mixed-content error: cannot stream an HTTP Navidrome server from an HTTPS browser session.'
+        );
+        return;
+      }
+
+      const detail = err instanceof Error ? err.message : fallbackMessage;
+      this.onErrorCallback?.(`${detail || fallbackMessage} (${this.maskUrlForLog(url)})`);
+    }
   }
 
   public setCallbacks(
@@ -148,7 +301,7 @@ class AudioEngine {
     this.setVolume(this.volume);
   }
 
-  public playTrack(url: string, duration: number, startAt = 0, fallbackUrl?: string) {
+  public playTrack(url: string, duration: number, startAt = 0) {
     this.trackDuration = duration || 180;
     if (!this.audioEl) return;
 
@@ -158,33 +311,35 @@ class AudioEngine {
       return;
     }
 
-    this.activeFallbackUrl = fallbackUrl && fallbackUrl !== url ? fallbackUrl : null;
-    this.triedFallback = false;
+    const sessionId = ++this.playSessionId;
+    this.activeUrl = url;
+    this.triedNoCorsRetry = false;
+    this.triedBlobRecovery = false;
+    this.isRecovering = false;
+    this.revokeBlobUrl();
     this.pendingSeekAt = startAt > 0 ? startAt : 0;
 
+    this.audioEl.crossOrigin = 'anonymous';
     this.audioEl.src = url;
     this.audioEl.volume = this.isMuted ? 0 : this.volume;
-    this.audioEl.load();
 
     this.audioEl.play().catch((err) => {
+      if (sessionId !== this.playSessionId) return;
+
       const errName = err instanceof Error ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : 'Playback failed.';
+
       if (errName === 'AbortError') {
-        // Superseded by another playTrack call
         return;
       }
 
-      if (errName === 'NotSupportedError' && this.activeFallbackUrl && !this.triedFallback) {
-        this.tryFallbackStream();
-        return;
-      }
-
-      console.warn('Audio play request failed or blocked:', err);
-      this.onPlayStateChangeCallback?.(false);
       if (errName === 'NotAllowedError') {
+        this.onPlayStateChangeCallback?.(false);
         this.onErrorCallback?.('Browser blocked playback before interaction. Click Play to start audio.');
-      } else {
-        this.onErrorCallback?.(err instanceof Error ? err.message : 'Playback failed.');
+        return;
       }
+
+      this.handleStreamFailure(url, sessionId, errMsg);
     });
   }
 
@@ -217,9 +372,13 @@ class AudioEngine {
   }
 
   public stop() {
-    this.activeFallbackUrl = null;
-    this.triedFallback = false;
+    this.playSessionId++;
+    this.activeUrl = '';
+    this.triedNoCorsRetry = false;
+    this.triedBlobRecovery = false;
+    this.isRecovering = false;
     this.pendingSeekAt = 0;
+    this.revokeBlobUrl();
     if (this.audioEl) {
       this.audioEl.pause();
       this.audioEl.removeAttribute('src');
